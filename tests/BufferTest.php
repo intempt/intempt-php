@@ -50,6 +50,8 @@ final class BufferTest extends TestCase
     /** Seconds, read by the buffer's injected clock. */
     private float $now = 100.0;
 
+    private int $pid = 100;
+
     /** @param callable(list<array<string, mixed>>): void $send */
     private function buffer(
         callable $send,
@@ -68,6 +70,7 @@ final class BufferTest extends TestCase
                 $this->sleeps[] = $ms;
             }),
             fn (): float => $this->now,
+            fn (): int => $this->pid,
         );
     }
 
@@ -332,6 +335,57 @@ final class BufferTest extends TestCase
             self::counting($attempts, ...$failures),
             self::options(size: 2, flushMs: 1_000, maxQueue: 100)
         );
+    }
+
+    // -- fork ---------------------------------------------------------------
+
+    public function testAForkedChildDropsTheInheritedQueueWithoutReportingItAndSendsItsOwn(): void
+    {
+        $sent = [];
+        $buffer = $this->buffer(static function (array $events) use (&$sent): void {
+            $sent[] = array_column($events, 'name');
+        });
+        $buffer->enqueue(self::event('parent'));
+
+        $this->pid = 101;
+        self::assertSame(['sent' => 0, 'failed' => 0], $buffer->flush());
+        self::assertSame(0, $buffer->size());
+
+        $buffer->enqueue(self::event('child'));
+        $buffer->close();
+
+        self::assertSame([['child']], $sent);
+        self::assertSame([], $this->logger->calls['error']);
+    }
+
+    public function testAChildsFirstEnqueueDropsTheInheritedEvents(): void
+    {
+        $attempts = 0;
+        $buffer = $this->buffer(self::counting($attempts), self::options(size: 2));
+        $buffer->enqueue(self::event('parent'));
+
+        $this->pid = 101;
+        $buffer->enqueue(self::event('child'));
+
+        self::assertSame(0, $attempts, 'the inherited event made up a full batch');
+        self::assertSame(1, $buffer->size());
+    }
+
+    public function testAForkedChildDoesNotWaitOutTheParentsKeptBatch(): void
+    {
+        $attempts = 0;
+        $buffer = $this->offlineThenUp($attempts, 1);
+        $buffer->enqueue(self::event('a'));
+        $buffer->enqueue(self::event('b'));
+        self::assertSame(1, $attempts);
+
+        $this->pid = 101;
+        $buffer->flush();
+        $buffer->enqueue(self::event('c'));
+        $buffer->enqueue(self::event('d'));
+
+        self::assertSame(2, $attempts);
+        self::assertSame(0, $buffer->size());
     }
 
     public function testEnqueueStartsNoAttemptWhileAKeptBatchWaits(): void
