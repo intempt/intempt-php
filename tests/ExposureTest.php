@@ -28,6 +28,7 @@ use Intempt\Transport;
 final class ExposureTest extends TestCase
 {
     private ?Intempt $intempt = null;
+    private int $pid = 100;
 
     /** @param array<string, mixed> $overrides */
     private function intempt(array $overrides = []): Intempt
@@ -101,6 +102,7 @@ final class ExposureTest extends TestCase
             new Transport($config, $config->credentials),
             static fn (): Config => $config,
             finishRequest: $finishRequest,
+            pid: fn (): int => $this->pid,
         );
     }
 
@@ -455,6 +457,69 @@ final class ExposureTest extends TestCase
             'variationId' => 104,
             'sessionId' => 'exit-1',
         ]], $this->sentExposures());
+    }
+
+    public function testAForkedChildDropsTheInheritedQueueSilentlyAndSendsItsOwn(): void
+    {
+        $flags = $this->bareFlags(null);
+        $this->expectAll($this->twelveServed());
+        $flags->all(new FlagContext(userId: 'u-1'))['f1'];
+
+        $this->pid = 101;
+        $flags->flush();
+        self::assertSame([], $this->sentExposures(), 'the parent sends what the child inherited');
+        self::assertSame([], $this->logger->calls['warning']);
+
+        $this->expectAll($this->twelveServed());
+        $flags->all(new FlagContext(userId: 'u-1'))['f2'];
+        $flags->flush();
+        self::assertSame(['f2'], array_column($this->sentExposures(), 'key'));
+    }
+
+    public function testAChildsFirstQueuedExposureDropsTheInheritedOnes(): void
+    {
+        $flags = $this->bareFlags(null);
+        $this->expectAll($this->twelveServed());
+        $map = $flags->all(new FlagContext(userId: 'u-1'));
+        $map['f1'];
+
+        $this->pid = 101;
+        $map['f2'];
+        $flags->flush();
+
+        self::assertSame(['f2'], array_column($this->sentExposures(), 'key'));
+    }
+
+    public function testAForkedChildsShutdownSendsNothingAndLeavesTheResponseAlone(): void
+    {
+        $finished = 0;
+        $flags = $this->bareFlags(function () use (&$finished): void {
+            ++$finished;
+        });
+        $this->expectAll($this->twelveServed());
+        $flags->all(new FlagContext(userId: 'u-1'))['f1'];
+
+        $this->pid = 101;
+        $flags->shutdown();
+
+        self::assertSame(0, $finished);
+        self::assertSame([], $this->sentExposures());
+        self::assertSame([], $this->logger->calls['warning']);
+    }
+
+    public function testAForkedChildReleasesTheClientItsInheritedQueueHeld(): void
+    {
+        $flags = $this->bareFlags(null);
+        $this->expectAll($this->twelveServed());
+        $flags->all(new FlagContext(userId: 'u-1'))['f1'];
+        $ref = \WeakReference::create($flags);
+
+        $this->pid = 101;
+        $flags->flush();
+        $flags = null;
+        gc_collect_cycles();
+
+        self::assertNull($ref->get(), "the child still holds a client for the parent's queue");
     }
 
     public function testNothingIsSentAfterTheClientIsClosed(): void

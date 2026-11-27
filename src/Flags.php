@@ -83,12 +83,15 @@ final class Flags
     private array $exposures = [];
     private bool $sending = false;
     private readonly ?\Closure $finishRequest;
+    private readonly \Closure $pid;
+    private int $owner;
 
     /**
      * @param \Closure(): Config $config read per call, so setConfig() reaches the next read
      * @param (\Closure(): float)|null $clock seconds
      * @param (\Closure(\Closure(): void, \Closure(string, string): void, \Closure(): void): StreamHandle)|null $openStream
      * @param (\Closure(): mixed)|null $finishRequest null: fastcgi_finish_request where the SAPI has it
+     * @param (\Closure(): int)|null $pid
      */
     public function __construct(
         private readonly Transport $transport,
@@ -97,8 +100,11 @@ final class Flags
         ?\Closure $openStream = null,
         private readonly int $cacheMax = self::CACHE_MAX,
         ?\Closure $finishRequest = null,
+        ?\Closure $pid = null,
     ) {
         $this->clock = $clock ?? static fn (): float => microtime(true);
+        $this->pid = $pid ?? static fn (): int => (int) getmypid();
+        $this->owner = ($this->pid)();
         $this->finishRequest = $finishRequest
             ?? (function_exists('fastcgi_finish_request') ? fastcgi_finish_request(...) : null);
         $this->stream = ($config)()->flagStream ? new FlagStream(
@@ -138,6 +144,7 @@ final class Flags
      */
     public function flush(): void
     {
+        $this->adoptAfterFork();
         if ($this->sending) {
             return;
         }
@@ -164,6 +171,7 @@ final class Flags
      */
     public function shutdown(): void
     {
+        $this->adoptAfterFork();
         if ($this->exposures === []) {
             return;
         }
@@ -195,6 +203,7 @@ final class Flags
         if ($this->closed) {
             return;
         }
+        $this->adoptAfterFork();
         $this->exposures[] = $body;
         self::$pending[spl_object_id($this)] = $this;
         if (!self::$hooked) {
@@ -212,6 +221,23 @@ final class Flags
                 });
             });
         }
+    }
+
+    /**
+     * A forked child inherits the queue, and the parent still sends it: sent from the child too,
+     * every exposure would be counted twice (Beso 2026-11-27). The child drops it silently, with no
+     * "not recorded" warning, because it is recorded. The shutdown hook is inherited with the rest
+     * of the process, so $hooked stays as it is.
+     */
+    private function adoptAfterFork(): void
+    {
+        $pid = ($this->pid)();
+        if ($pid === $this->owner) {
+            return;
+        }
+        $this->owner = $pid;
+        $this->exposures = [];
+        unset(self::$pending[spl_object_id($this)]);
     }
 
     /**

@@ -41,9 +41,13 @@ final class Buffer
     /** Events at the head of the queue that a send is carrying right now; 0 when idle. */
     private int $inFlight = 0;
 
+    private readonly \Closure $pid;
+    private int $owner;
+
     /**
      * @param callable(list<array<string, mixed>>): void $send
      * @param (\Closure(): float)|null                     $clock seconds; injectable so tests do not wait
+     * @param (\Closure(): int)|null                       $pid
      */
     public function __construct(
         private readonly BatchOptions $options,
@@ -53,10 +57,13 @@ final class Buffer
         private readonly float $closeBudgetSeconds = 30.0,
         ?Delivery $delivery = null,
         ?\Closure $clock = null,
+        ?\Closure $pid = null,
     ) {
         $this->batchSize = min($options->size, $maxRequestEvents);
         $this->delivery = $delivery ?? new Delivery($logger);
         $this->clock = $clock ?? static fn (): float => microtime(true);
+        $this->pid = $pid ?? static fn (): int => (int) getmypid();
+        $this->owner = ($this->pid)();
 
         if ($options->flushOnExit) {
             register_shutdown_function(function (): void {
@@ -90,6 +97,7 @@ final class Buffer
      */
     public function enqueue(array $event): bool
     {
+        $this->adoptAfterFork();
         if ($this->stopped) {
             $this->logger->error(
                 '[intempt] batching is stopped; event dropped',
@@ -146,6 +154,7 @@ final class Buffer
      */
     public function flush(): array
     {
+        $this->adoptAfterFork();
         $result = ['sent' => 0, 'failed' => 0];
         if ($this->inFlight > 0) {
             return $result;
@@ -181,6 +190,23 @@ final class Buffer
             array_splice($this->queue, 0, count($batch));
             $result[$outcome === Delivery::SENT ? 'sent' : 'failed'] += count($batch);
         }
+    }
+
+    /**
+     * A forked child inherits the queue and the flushOnExit hook, and the parent still sends the
+     * queue: sent from the child too, every event would arrive twice. The child drops it without
+     * reporting it dropped, since onDeliveryFailure would then name events that were delivered.
+     * The held head batch is gone with it, so its wait goes too.
+     */
+    private function adoptAfterFork(): void
+    {
+        $pid = ($this->pid)();
+        if ($pid === $this->owner) {
+            return;
+        }
+        $this->owner = $pid;
+        $this->queue = [];
+        $this->heldUntil = null;
     }
 
     private function outOfCloseBudget(): bool

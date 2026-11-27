@@ -72,6 +72,18 @@
   off under PHP-FPM, CGI and mod_php, where a client lives for one request and every
   check asks the server.
 
+### Fixed
+
+- **A process forked with `pcntl_fork` no longer sends what it inherited.** The
+  child got the parent's queued flag exposures and buffered events, and sent them
+  from `flush()`, `close()` or its inherited shutdown hook while the parent sent
+  them too, so each was counted twice. The child now drops them on its first
+  queue, flush or exit (the parent sends them; nothing is reported dropped) and
+  sends only what it queues itself. It also opens its own HTTP connection instead
+  of writing on the parent's keep-alive one, and `close()` in the child no longer
+  closes the parent's flag stream connection. The fork is detected by a change of
+  process id, as PHP has no at-fork hook.
+
 ## 3.1.0 — unreleased
 
 ### Added

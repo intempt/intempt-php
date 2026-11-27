@@ -76,6 +76,7 @@ final class FlagStream
 
     public function close(): void
     {
+        $this->adoptAfterFork();
         $this->closed = true;
         $this->retryAt = null;
         $handle = $this->handle;

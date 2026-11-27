@@ -298,6 +298,22 @@ final class FlagStreamTest extends BaseTestCase
         self::assertSame(1.0, $this->retryDelay($stream));
     }
 
+    public function testAForkedChildsCloseLeavesTheParentsConnectionOpen(): void
+    {
+        $stream = $this->stream();
+        $stream->start();
+        $parent = $this->last();
+        $parent->open();
+
+        $this->pid = 101;
+        $stream->close();
+
+        self::assertFalse($parent->closed, "closing the parent's socket from the child ends the parent's stream");
+        self::assertFalse($stream->connected());
+        $stream->start();
+        self::assertCount(1, $this->handles, 'a closed stream reconnected');
+    }
+
     public function testTheForkCheckAlsoRunsOnStart(): void
     {
         $stream = $this->stream();
