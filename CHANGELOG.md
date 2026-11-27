@@ -84,7 +84,7 @@
   closes the parent's flag stream connection. The fork is detected by a change of
   process id, as PHP has no at-fork hook.
 
-## 3.1.0 — unreleased
+## 3.1.0 — 2026-11-17
 
 ### Added
 
@@ -150,7 +150,7 @@
   `disableExposure: true` per call for pre-render/prefetch. Needs the
   audience-service change to take effect; an older backend ignores the field.
 
-## 2.1.0 — unreleased
+## 2.1.0 — 2026-11-12
 
 ### Changed
 
