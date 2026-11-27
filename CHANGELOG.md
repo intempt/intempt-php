@@ -1,5 +1,49 @@
 # Changelog
 
+## Unreleased (next major)
+
+### Changed — breaking
+
+- **Flags read the flag routes; `variation()` no longer reads experiments or
+  personalizations** (D20, F32). `variation()`, `variationDetail()` and the typed
+  calls read `POST …/flags/evaluate`, which records the exposure; with
+  `$disableExposure` they read `POST …/flags/all` for that one key, which records
+  nothing. `/optimization/choose-api` is never used for a flag, and there is no
+  fallback to it. A key that names an experiment or a personalization now returns
+  the default: read those with `choose()`.
+- **`allFlags()` returns a `FlagMap`, not an array.** It reads `POST …/flags/all`
+  and records nothing; the first read of each served key from the map
+  (`$flags['k']`, `get()`, `foreach`, `toArray()`, `json_encode`) sends
+  `POST …/flags/expose` once for that map. `isset()`, `has()`, `keys()` and
+  `count()` send nothing. Code that used `array_keys($flags)` uses `$flags->keys()`.
+- **No flag call throws for a caller mistake** (S11). A key that is empty or does not
+  match `^[a-zA-Z0-9_-]+$` returns the default with `errorCode: FLAG_NOT_FOUND`; a
+  context with no usable identity returns it with `TARGETING_KEY_MISSING`; neither
+  sends a request, and each warns once per key. Both used to throw
+  `IntemptConfigException`. A closed client still throws.
+- **Flag reads time out after `flagTimeout`** (seconds, default 2), not `timeout`
+  (S11 #3).
+
+### Added
+
+- **`choose($context, $names, $groups, $disableExposure)`** for experiments and
+  personalizations over `POST …/optimization/choose-api` (D13), returning
+  `list<Choice>` (`name`, `group`, `body`, and `experienceId`, `variantId`, `reason`
+  when the server sends them). A failed call returns `[]` and logs; a bad context or
+  name throws. Bounded by `flagTimeout` (D19). New `ChooseContext`.
+- **`FlagDetail` carries the answer** (F6): the server's `reason` passed through
+  unmapped (`targeted`, `not_targeted`, `not_in_rollout`, `off`, `killed`, ...),
+  `variationId`, `valueType`, `rule`, `variant`, and `errorCode` (`FLAG_NOT_FOUND`
+  on a 404, `TYPE_MISMATCH`, `TARGETING_KEY_MISSING`, `GENERAL`).
+- **Typed reads check the server's `valueType`** as well as the PHP type (F30): a
+  mismatch returns the default with `TYPE_MISMATCH`.
+- **`FlagsClient`**: the flag surface on its own transport, without the tracking
+  client (F33).
+- **`flagTimeout` option**, also accepted by `setConfig()`.
+
+No flag cache and no stream (F15): under PHP-FPM nothing survives the request, so
+every check asks the server and a failure returns the default.
+
 ## 3.1.0 — unreleased
 
 ### Added

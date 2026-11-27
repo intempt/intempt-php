@@ -39,8 +39,11 @@
 declare(strict_types=1);
 
 use Intempt\BatchOptions;
+use Intempt\ChooseContext;
 use Intempt\FlagContext;
+use Intempt\FlagError;
 use Intempt\Intempt;
+use Intempt\Logger;
 use Intempt\DeliveryFailure;
 use Intempt\IntemptApiException;
 
@@ -123,7 +126,7 @@ foreach ([
     ['accountId (optional)', $accountId, 'group — created automatically if absent'],
     ['feed id', $feedId, 'recommend'],
     ['productId', $productId, 'ecommerce.*'],
-    ['server api key', $serverApiKey, 'variation, allFlags — a PUBLIC key is refused there'],
+    ['server api key', $serverApiKey, 'variation, allFlags, choose'],
     ['flag key', $flagKey, 'variation against a real key'],
 ] as [$name, $value, $usedBy]) {
     printf("  %s  %-22s %s\n", $value !== null ? 'have' : 'MISS', $name, $usedBy);
@@ -296,59 +299,105 @@ if ($feedId !== null) {
 
 // --- flags ------------------------------------------------------------------
 
-// The unit suite asserts what goes over the wire. This asserts the service accepts it — that
-// `device: "all"` deserializes to ExperienceDevice.ALL rather than 400ing, that `identification`
-// carries the three field names the service actually declares, and that a server credential is
-// honoured on this endpoint. None of that is provable from loopback.
+// The unit suite asserts what goes over the wire. This asserts the service accepts it: that the
+// /flags/* routes exist behind the gateway, that `device: "all"` and `identification` deserialize
+// rather than 400ing, and that the credential is honoured there. Flag reads absorb a failure into the
+// default by design, so every step below fails on an onFlagError instead of on the value.
 if ($serverApiKey !== null) {
+    $flagErrors = [];
+    // choose() returns [] on a failure and only logs it, so the log is what the choose step checks.
+    $chooseLog = new class () implements Logger {
+        /** @var list<string> */
+        public array $lines = [];
+
+        public function debug(string $message, array $context = []): void
+        {
+        }
+
+        public function info(string $message, array $context = []): void
+        {
+        }
+
+        public function warning(string $message, array $context = []): void
+        {
+            $this->lines[] = $message;
+        }
+
+        public function error(string $message, array $context = []): void
+        {
+            $this->lines[] = $message;
+        }
+    };
     $flagClient = new Intempt([
+        'logger' => $chooseLog,
         'org' => $org,
         'project' => $project,
         'apiKey' => $serverApiKey,
         'sourceId' => $sourceId,
         'host' => $host,
         'scheme' => $scheme,
+        'onFlagError' => static function (FlagError $error) use (&$flagErrors): void {
+            $flagErrors[] = $error;
+        },
     ]);
     $flagContext = new FlagContext(userId: $userId, sessionId: 'sdk-e2e-' . bin2hex(random_bytes(4)));
+    $noFlagError = static function (string $route) use (&$flagErrors): void {
+        $error = array_shift($flagErrors);
+        if ($error !== null) {
+            throw new \RuntimeException(sprintf('%s failed: %s %s', $route, $error->kind, (string) $error->status));
+        }
+    };
 
-    // An unknown key is the step that can fail loudly. variation() absorbs a transport failure into
-    // the default by design, so a PASS here proves the request was well formed OR that it failed and
-    // was swallowed — which is why the raw call below runs first and is allowed to throw.
-    $step('choose-api accepts the SDK request shape', static function () use ($flagClient, $flagContext) {
-        $names = $flagClient->allFlags($flagContext);
+    $step('/flags/all accepts the SDK request shape', static function () use ($flagClient, $flagContext, $noFlagError) {
+        // Lists keys only: reading a value from the map would record that flag's exposure.
+        $flags = $flagClient->allFlags($flagContext);
+        $noFlagError('/flags/all');
 
-        // NOTE: allFlags reports an exposure against every running Server experience in this
-        // project (see docs/CONVENTIONS.md). Acceptable against a throwaway staging project and
-        // nowhere else; do not copy this call into a request path.
-        return sprintf('%d key(s) served', count($names));
+        return sprintf('%d key(s) served', count($flags));
     });
 
     if ($flagKey !== null) {
-        $step('variation (real key resolves)', static function () use ($flagClient, $flagContext, $flagKey) {
-            $value = $flagClient->variation($flagKey, $flagContext, '__default__');
+        $step('variation (real key resolves)', static function () use ($flagClient, $flagContext, $flagKey, $noFlagError) {
+            $detail = $flagClient->variationDetail($flagKey, $flagContext, '__default__');
+            $noFlagError('/flags/evaluate');
 
-            return $value === '__default__'
-                ? 'served the DEFAULT — key off, not targeted, or unreachable'
-                : 'served ' . var_export($value, true);
+            return sprintf('served %s, reason %s', var_export($detail->value, true), $detail->reason);
         });
     } else {
         $skip('variation (real key)', 'no INTEMPT_E2E_FLAG_KEY');
     }
 
-    // The negative case: a key that cannot exist must come back as the caller's default rather than
-    // throwing. This is the whole reason defaultValue is required.
-    $step('variation (unknown key returns the default)', static function () use ($flagClient, $flagContext) {
-        $value = $flagClient->variation('sdk_e2e_no_such_key', $flagContext, 'fallback');
-        if ($value !== 'fallback') {
-            throw new \RuntimeException('an unknown key returned ' . var_export($value, true));
+    // The negative case: /flags/evaluate answers an unknown key 404, which must come back as the
+    // caller's default with FLAG_NOT_FOUND rather than a throw.
+    $step('variation (unknown key returns the default)', static function () use ($flagClient, $flagContext, &$flagErrors) {
+        $detail = $flagClient->variationDetail('sdk_e2e_no_such_key', $flagContext, 'fallback');
+        $flagErrors = [];
+        if ($detail->value !== 'fallback' || $detail->errorCode !== 'FLAG_NOT_FOUND') {
+            throw new \RuntimeException(sprintf(
+                'an unknown key returned %s, %s',
+                var_export($detail->value, true),
+                var_export($detail->errorCode, true)
+            ));
         }
 
-        return 'fallback, as it should be';
+        return 'fallback with FLAG_NOT_FOUND, as it should be';
+    });
+
+    $step('choose-api accepts the SDK request shape', static function () use ($flagClient, $userId, $chooseLog) {
+        $chooseLog->lines = [];
+        $choices = $flagClient->choose(new ChooseContext(userId: $userId), names: ['sdk_e2e_no_such_experience']);
+        foreach ($chooseLog->lines as $line) {
+            if (str_contains($line, 'choose:')) {
+                throw new \RuntimeException($line);
+            }
+        }
+
+        return sprintf('%d choice(s) for an unknown name', count($choices));
     });
 
     $flagClient->close();
 } else {
-    $skip('flags (choose-api)', 'no INTEMPT_E2E_SERVER_API_KEY');
+    $skip('flags and choose', 'no INTEMPT_E2E_SERVER_API_KEY');
 }
 
 // --- buffered mode ----------------------------------------------------------

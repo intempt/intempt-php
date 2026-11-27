@@ -55,10 +55,11 @@ By default each call sends one request and returns when the server responds.
 | `ecommerce->addedToCart($options)` | `void` | `POST …/track` |
 | `ecommerce->ordered($options)` | `void` | `POST …/track` |
 | `recommend($options)` | `mixed` | `POST …/feeds/{id}/data` |
-| `variation($key, $context, $default, $disableExposure = false)` | `mixed` | `POST …/optimization/choose-api` |
-| `variationDetail($key, $context, $default, $disableExposure = false)` | `FlagDetail` | `POST …/optimization/choose-api` |
-| `boolVariation` / `stringVariation` / `numberVariation` / `jsonVariation` | typed value | `POST …/optimization/choose-api` |
-| `allFlags($context)` | `array` | `POST …/optimization/choose-api` (no exposure) |
+| `variation($key, $context, $default, $disableExposure = false)` | `mixed` | `POST …/flags/evaluate` (`…/flags/all` with `$disableExposure`) |
+| `variationDetail($key, $context, $default, $disableExposure = false)` | `FlagDetail` | as `variation` |
+| `boolVariation` / `stringVariation` / `numberVariation` / `jsonVariation` | typed value | as `variation` |
+| `allFlags($context)` | `FlagMap` | `POST …/flags/all`; first read of each served key `POST …/flags/expose` |
+| `choose($context, $names, $groups, $disableExposure = false)` | `list<Choice>` | `POST …/optimization/choose-api` |
 | `optIn()` / `optOut()` / `isOptedIn()` / `hasOptedOut()` | — | — |
 | `flush()` / `close()` | `array{sent, failed}` | — |
 | `setConfig($patch)` / `config()` / `buffered()` | — | — |
@@ -67,10 +68,17 @@ A caller mistake (bad name, missing identifier, closed client) throws.
 `track`, `trackBatch`, `identify` and `group` return `bool` — accepted (queued in batch
 mode, answered 2xx in direct mode) or not — and never throw for a delivery problem;
 those reach `onDeliveryFailure` (see the delivery policy below).
-A flag read never throws for a service problem: it returns `$default`, and the failure
-reaches the `onFlagError` option as a `FlagError`. `variationDetail()` returns the same
-value plus `reason: 'error'` and the `FlagError` when the call failed; the service sends no
-reason, so a served value and an unassigned key both read `off`. `consent->grant` and
+A flag read never throws, except on a closed client: a bad key, an unanswerable context
+and a service problem all return `$default` (S11), a failed call reaches the `onFlagError`
+option as a `FlagError`, and `variationDetail()` says why: the server's `reason`
+(`targeted`, `not_targeted`, `not_in_rollout`, `off`, `killed`, ...), `variationId`,
+`valueType`, `rule` and `variant`, or `reason: 'error'` with an `errorCode` of
+`FLAG_NOT_FOUND`, `TYPE_MISMATCH`, `TARGETING_KEY_MISSING` or `GENERAL`. Flag reads and
+`choose()` time out after `flagTimeout` (seconds, default 2), not `timeout`. There is no
+flag cache and no stream: under PHP-FPM nothing survives the request, so every check asks
+the server. `FlagsClient` is the same flag surface without the tracking client.
+`choose()` returns `[]` on a service problem and throws `IntemptConfigException` for a bad
+context or name. `consent->grant` and
 `consent->revoke` are always sent at once, batch mode or not, and return `true` only when
 the server answered 2xx; a failure returns `false`, is logged at error level and reaches
 `onDeliveryFailure` once. `recommend()` throws

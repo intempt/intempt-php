@@ -49,6 +49,8 @@ final class Config
         public readonly ?\Closure $onDeliveryFailure = null,
         /** @var (\Closure(FlagError): void)|null */
         public readonly ?\Closure $onFlagError = null,
+        /** Seconds. Flag reads and choose() sit on the render path, so they give up long before tracking does (S11). */
+        public readonly float $flagTimeout = 2.0,
     ) {
     }
 
@@ -120,6 +122,8 @@ final class Config
             throw new IntemptConfigException('timeout must be a positive number of seconds');
         }
 
+        $flagTimeout = self::flagTimeout($options['flagTimeout'] ?? 2.0);
+
         $maxRequestEvents = $options['maxRequestEvents'] ?? 50;
         if (!is_int($maxRequestEvents) || $maxRequestEvents < 1) {
             throw new IntemptConfigException('maxRequestEvents must be a positive integer');
@@ -160,7 +164,17 @@ final class Config
             logger: $logger,
             onDeliveryFailure: self::hook($options, 'onDeliveryFailure'),
             onFlagError: self::hook($options, 'onFlagError'),
+            flagTimeout: $flagTimeout,
         );
+    }
+
+    private static function flagTimeout(mixed $value): float
+    {
+        if ((!is_int($value) && !is_float($value)) || $value <= 0) {
+            throw new IntemptConfigException('flagTimeout must be a positive number of seconds');
+        }
+
+        return (float) $value;
     }
 
     /** @param array<string, mixed> $options */
@@ -234,6 +248,7 @@ final class Config
             onFlagError: array_key_exists('onFlagError', $patch)
                 ? self::hook($patch, 'onFlagError')
                 : $this->onFlagError,
+            flagTimeout: self::flagTimeout($patch['flagTimeout'] ?? $this->flagTimeout),
         );
     }
 

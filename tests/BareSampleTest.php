@@ -203,10 +203,10 @@ final class BareSampleTest extends TestCase
         // Every other call succeeds; only the feed read fails. The sample must
         // still exit 0, because a recommendation is an enhancement.
         //
-        // The sample makes exactly 11 requests: six track calls, one consent
-        // record, three flag evaluations (stringVariation, jsonVariation,
-        // allFlags), then the feed. Counted from the server rather than assumed.
-        self::server()->expectMany(9, 200, '{}');
+        // The sample makes exactly 12 requests: six track calls, one consent
+        // record, three flag reads (stringVariation, jsonVariation, allFlags),
+        // one choose(), then the feed. Counted from the server rather than assumed.
+        self::server()->expectMany(11, 200, '{}');
         self::server()->expectMany(4, 503, '{}');
 
         $result = $this->runSample(['INTEMPT_FEED_ID' => '5292']);
@@ -215,7 +215,7 @@ final class BareSampleTest extends TestCase
         self::assertStringContainsString('default order', $result['stdout']);
     }
 
-    public function testTheSampleMakesExactlyElevenRequestsWithAFeed(): void
+    public function testTheSampleMakesExactlyTwelveRequestsWithAFeed(): void
     {
         // Pins the count the two tests above depend on, so a new call in the
         // sample fails here rather than silently shifting which reply the feed
@@ -227,7 +227,7 @@ final class BareSampleTest extends TestCase
 
         $this->runSample(['INTEMPT_FEED_ID' => '5292']);
 
-        self::assertCount(11, self::server()->requests());
+        self::assertCount(12, self::server()->requests());
     }
 
     public function testAFailingFlagEvaluationReturnsTheDefaultInsteadOfFailingTheRun(): void

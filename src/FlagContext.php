@@ -29,13 +29,10 @@ namespace Intempt;
  * every exposure under a session literally named `default`, and a `ONCE_PER_VISIT` experience then
  * serves an entity once and never again, because the stored session always equals the incoming one.
  *
- * **An identity is required, and it is checked.** Removing `accountId` closed the one DOCUMENTED
- * way to build a context the service cannot answer; it did not close the others. An empty context,
- * a blank `userId`, or a `profileId` on a client with no configured `sourceId` all still reach
- * `buildAudienceRequest`, which throws — and this SDK absorbs a service failure by design, so the
- * caller would serve defaults forever and see a working integration. `hasIdentity()` states the
- * service's own condition and the flag methods assert it at the call site, which is the same rule
- * `Validate::flagKey()` already applies to a key the service would reject.
+ * **An identity is required, and it is checked.** An empty context, a blank `userId`, or a
+ * `profileId` on a client with no configured `sourceId` is answered 400 by the flag routes. The flag
+ * calls check `hasIdentity()` first and return the default with `TARGETING_KEY_MISSING` and one
+ * warning per key (S11), so the mistake is visible without a request or a throw.
  */
 final class FlagContext
 {
@@ -47,16 +44,9 @@ final class FlagContext
     }
 
     /**
-     * Whether the service can answer this context at all.
-     *
-     * Mirrors `ExperienceChooserService.buildAudienceRequest`: the PROFILE branch needs a source id
-     * AND a non-blank profile id, the USER branch needs a user id, and there is no third branch —
-     * it throws. So this is not a style check. A context satisfying neither makes the service throw
-     * before it evaluates anything, `choose()` absorbs that by design, and the caller gets
-     * their default for every key, forever, behind one WARN line.
-     *
-     * Blankness is checked, not truthiness: a run of spaces is truthy and is not an identifier, and
-     * the service's own test is `isBlank()`.
+     * Whether the service can answer this context at all: a non-blank userId, or a non-blank
+     * profileId with a source id. Blankness is checked, not truthiness, because the service's own
+     * test is `isBlank()`.
      */
     public function hasIdentity(int|string|null $sourceId): bool
     {

@@ -72,8 +72,9 @@ final class Transport
      *
      * @throws IntemptApiException
      */
-    public function post(string $path, mixed $body): mixed
+    public function post(string $path, mixed $body, ?float $timeout = null): mixed
     {
+        $seconds = $timeout ?? $this->config->timeout;
         if ($this->closed) {
             throw new IntemptApiException('client is closed');
         }
@@ -92,13 +93,13 @@ final class Transport
             CURLOPT_POSTFIELDS => $payload,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_HEADER => true,
-            CURLOPT_TIMEOUT_MS => (int) ($this->config->timeout * 1000),
-            CURLOPT_CONNECTTIMEOUT_MS => (int) ($this->config->timeout * 1000),
+            CURLOPT_TIMEOUT_MS => (int) ($seconds * 1000),
+            CURLOPT_CONNECTTIMEOUT_MS => (int) ($seconds * 1000),
             CURLOPT_HTTPHEADER => [
                 'Content-Type: application/json',
                 'Content-Length: ' . strlen($payload),
                 'Authorization: ' . $this->credentials->authorizationHeader(),
-                'X-Intempt-Lib: intempt-php/' . Intempt::VERSION,
+                'X-Intempt-Lib: intempt-php/' . Version::SDK,
                 'Expect:',
             ],
         ]);
@@ -114,7 +115,7 @@ final class Transport
             $this->dropHandle();
             if ($errno === CURLE_OPERATION_TIMEDOUT) {
                 throw new IntemptApiException(
-                    sprintf('request timed out after %.1fs', $this->config->timeout),
+                    sprintf('request timed out after %.1fs', $seconds),
                     timedOut: true,
                     unreached: $unreached,
                 );
