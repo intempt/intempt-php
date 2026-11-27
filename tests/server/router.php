@@ -33,6 +33,14 @@ foreach (['CONTENT_TYPE' => 'content-type', 'CONTENT_LENGTH' => 'content-length'
     }
 }
 
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET'
+    && str_ends_with((string) parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH), '/flags/stream')
+) {
+    require __DIR__ . '/stream.php';
+
+    return;
+}
+
 // One lock around read-modify-write of both files: the built-in server handles
 // requests serially by default, but a concurrency test must not corrupt state.
 $lock = fopen($lockFile, 'c');

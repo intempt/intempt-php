@@ -46,7 +46,10 @@ first read of each served key (`$flags['k']`, `get()`, `foreach`, `toArray()`, `
 expose is synchronous, bounded by `flagTimeout`, because PHP has no background thread and a
 shutdown hook never runs in a long-lived worker; a failed one is logged once per kind and never
 reaches the caller. Flags never go through `/optimization/choose-api` (D20); experiments and
-personalizations are read with `choose()`.
+personalizations are read with `choose()`. A read answered from the F15 cache (stream connected,
+answer under 60 s old) sends nothing, so it records no exposure, as in Node. The stream has no
+thread of its own: `Flags::detail()` pumps it before reading the cache and again after the server
+answers, so a drop that landed mid-read leaves that answer untrusted.
 
 **Identifier precedence is not the argument order.** `buildAudienceRequest` tests
 `sourceId != null && profileId` non-blank FIRST and only then falls through to `userId`. A context

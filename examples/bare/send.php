@@ -135,7 +135,8 @@ try {
 
     // The default is not optional and it is a real decision: it is what you get
     // when Intempt cannot be reached. Choose the behaviour you already have.
-    // Every check asks the server (/flags/evaluate), which records the exposure.
+    // Under FPM every check asks the server (/flags/evaluate), which records the
+    // exposure; a CLI worker may answer a repeat read from memory (F15).
     $cta = $intempt->stringVariation('pricing_cta', $context, 'Get started');
     echo 'variation  -> pricing_cta = ' . $cta . PHP_EOL;
 

@@ -74,9 +74,24 @@ option as a `FlagError`, and `variationDetail()` says why: the server's `reason`
 (`targeted`, `not_targeted`, `not_in_rollout`, `off`, `killed`, ...), `variationId`,
 `valueType`, `rule` and `variant`, or `reason: 'error'` with an `errorCode` of
 `FLAG_NOT_FOUND`, `TYPE_MISMATCH`, `TARGETING_KEY_MISSING` or `GENERAL`. Flag reads and
-`choose()` time out after `flagTimeout` (seconds, default 2), not `timeout`. There is no
-flag cache and no stream: under PHP-FPM nothing survives the request, so every check asks
-the server. `FlagsClient` is the same flag surface without the tracking client.
+`choose()` time out after `flagTimeout` (seconds, default 2), not `timeout`.
+`FlagsClient` is the same flag surface without the tracking client.
+
+**Flag cache and stream (F15, as in Node and Python).** Each client holds one
+`GET …/flags/stream` connection. While it is connected, an answer younger than 60 s is
+served from memory without asking, and the stream's `flags_changed` event drops the
+changed keys at once, so a kill reaches the next read. Without a connected stream every
+check asks the server. When a read fails (timeout, network, 5xx, 429, unreadable answer)
+the last answer for that key and person is served for up to 24 h with `reason: 'cached'`.
+At most 10,000 entries per client. PHP has no background thread, so the stream moves
+only when a flag read runs: each read first applies the events already received, then
+reconnects if a backoff (1 s doubling to 60 s) is due; a stream silent for 45 s is
+dropped. The `flagStream` option (fixed at construction) turns it on or off; it defaults
+to on for the CLI SAPI (workers, queue consumers, RoadRunner, Swoole, ReactPHP) and off
+under PHP-FPM, CGI and mod_php, where a client ends with its request and every check
+asks the server. FrankenPHP worker mode is long-lived: pass `'flagStream' => true`.
+A read answered from memory sends no `/flags/evaluate`, so the server records no
+exposure for it, as in Node.
 `choose()` returns `[]` on a service problem and throws `IntemptConfigException` for a bad
 context or name. `consent->grant` and
 `consent->revoke` are always sent at once, batch mode or not, and return `true` only when

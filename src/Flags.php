@@ -14,9 +14,12 @@ namespace Intempt;
  * (Config, Transport, Validate, the Flag* value types), never tracking and never choose();
  * tests/FlagsStandaloneTest.php runs it with those files deleted.
  *
- * Evaluation is remote and, under PHP-FPM, stateless (F15): no stream and no cache, because a
- * process keeps nothing between requests. Every check asks the server and a failure returns the
- * caller's default. A flag is never read through `/optimization/choose-api` (D20).
+ * Evaluation is remote (F15, the same contract as Node and Python). While the client's
+ * `/flags/stream` is connected an answer younger than FRESH_TTL is served without asking, because
+ * the stream drops a changed key at once; without a stream every check asks the server. The
+ * last-known answer is served for up to CACHE_TTL when a read fails. Under FPM the stream is off by
+ * default (Config::streamsByDefault), so a request asks the server on every check. A flag is never
+ * read through `/optimization/choose-api` (D20).
  *
  * @internal Reached through Intempt or FlagsClient.
  */
@@ -25,6 +28,17 @@ final class Flags
     private const EVALUATE = '/flags/evaluate';
     private const ALL = '/flags/all';
     private const EXPOSE = '/flags/expose';
+    private const STREAM = '/flags/stream';
+
+    public const CACHE_TTL = 86_400.0;
+    public const FRESH_TTL = 60.0;
+    public const CACHE_MAX = 10_000;
+
+    /**
+     * Failures the service may recover from. Not a 400/404 (the request or the flag is wrong, and a
+     * deleted flag must stop serving) and not a 401/403 (a misconfigured key is not an outage).
+     */
+    private const FALLBACK_KINDS = ['timeout', 'network', 'server', 'parse'];
 
     /** The platform's own key pattern, tightened to `+` so a blank key is refused; `D` so "k\n" is too. */
     private const KEY_PATTERN = '/^[a-zA-Z0-9_-]+$/D';
@@ -40,18 +54,56 @@ final class Flags
     /** @var array<string, true> */
     private array $warned = [];
     private bool $closed = false;
+    /**
+     * Re-inserted on every write, so array order is age order and the first key is the oldest.
+     *
+     * @var array<string, array{key: string, flag: array<array-key, mixed>, at: float, started: float, trusted: bool}>
+     */
+    private array $cache = [];
+    private readonly ?FlagStream $stream;
+    private readonly \Closure $clock;
+    private float $connectedAt = 0.0;
+    /** The key being read and whether the stream dropped it while the read was in flight. */
+    private ?string $reading = null;
+    private bool $readingStale = false;
 
-    /** @param \Closure(): Config $config read per call, so setConfig() reaches the next read */
+    /**
+     * @param \Closure(): Config $config read per call, so setConfig() reaches the next read
+     * @param (\Closure(): float)|null $clock seconds
+     * @param (\Closure(\Closure(): void, \Closure(string, string): void, \Closure(): void): StreamHandle)|null $openStream
+     */
     public function __construct(
         private readonly Transport $transport,
         private readonly \Closure $config,
+        ?\Closure $clock = null,
+        ?\Closure $openStream = null,
+        private readonly int $cacheMax = self::CACHE_MAX,
     ) {
+        $this->clock = $clock ?? static fn (): float => microtime(true);
+        $this->stream = ($config)()->flagStream ? new FlagStream(
+            $openStream ?? fn (\Closure $onOpen, \Closure $onMessage, \Closure $onClose): StreamHandle
+                => $transport->openStream(
+                    ($this->config)()->projectPath(self::STREAM),
+                    $onOpen,
+                    $onMessage,
+                    $onClose,
+                    $this->clock,
+                ),
+            fn (array $keys) => $this->drop($keys),
+            function (bool $connected): void {
+                if ($connected) {
+                    $this->connectedAt = ($this->clock)();
+                }
+            },
+            $this->clock,
+        ) : null;
     }
 
-    /** Later map reads send no exposure: the transport is gone. */
+    /** Ends the stream; later reads ask the server every time, and map reads send no exposure. */
     public function close(): void
     {
         $this->closed = true;
+        $this->stream?->close();
     }
 
     /**
@@ -73,22 +125,144 @@ final class Flags
             return new FlagDetail($defaultValue, self::ERRORED, errorCode: 'TARGETING_KEY_MISSING');
         }
 
-        [$flag, $error] = $disableExposure ? $this->unexposed($context, $key) : $this->evaluate($context, $key);
+        // Pumped before the cache is read, so an event already on the socket drops its key first.
+        $this->stream?->start();
+        $this->stream?->pump();
+        $id = $this->cacheKey($key, $context);
+        $fresh = $this->fresh($id);
+        if ($fresh !== null) {
+            return self::typed($fresh, $defaultValue);
+        }
+
+        $started = ($this->clock)();
+        $trusted = $this->stream?->connected() ?? false;
+        $this->beginRead($key);
+        try {
+            [$flag, $error] = $disableExposure ? $this->unexposed($context, $key) : $this->evaluate($context, $key);
+            // Pumped again so a drop that landed while the server was answering is seen.
+            $this->stream?->pump();
+            $trusted = $trusted && !$this->readingStale;
+        } finally {
+            $this->reading = null;
+        }
+
         if ($error !== null) {
-            return new FlagDetail(
-                $defaultValue,
-                self::ERRORED,
-                $error,
-                $error->status === 404 ? 'FLAG_NOT_FOUND' : 'GENERAL'
-            );
+            $cached = in_array($error->kind, self::FALLBACK_KINDS, true) ? $this->recall($id) : null;
+            if ($cached !== null) {
+                return self::typed($cached, $defaultValue, 'cached');
+            }
+            $errorCode = $error->status === 404 ? 'FLAG_NOT_FOUND' : 'GENERAL';
+            // A deleted flag must not come back from the cache during a later outage.
+            if ($errorCode === 'FLAG_NOT_FOUND') {
+                unset($this->cache[$id]);
+            }
+
+            return new FlagDetail($defaultValue, self::ERRORED, $error, $errorCode);
         }
         if ($flag === null) {
             // Only a disableExposure read gets here: /flags/all leaves an unknown key out of its
             // answer where /flags/evaluate would answer 404.
+            unset($this->cache[$id]);
+
             return new FlagDetail($defaultValue, self::ERRORED, errorCode: 'FLAG_NOT_FOUND');
+        }
+        if (($flag['value'] ?? null) === null) {
+            // Off, killed or not targeted: forgotten, so an outage cannot serve the old value again.
+            unset($this->cache[$id]);
+        } else {
+            $this->remember($id, $key, $flag, $started, $trusted);
         }
 
         return self::typed($flag, $defaultValue);
+    }
+
+    private function beginRead(string $key): void
+    {
+        $this->reading = $key;
+        $this->readingStale = false;
+    }
+
+    /** @param list<string> $keys `[]` drops every entry */
+    private function drop(array $keys): void
+    {
+        if ($this->reading !== null && ($keys === [] || in_array($this->reading, $keys, true))) {
+            $this->readingStale = true;
+        }
+        if ($keys === []) {
+            $this->cache = [];
+
+            return;
+        }
+        foreach ($this->cache as $id => $entry) {
+            if (in_array($entry['key'], $keys, true)) {
+                unset($this->cache[$id]);
+            }
+        }
+    }
+
+    /** @return array<array-key, mixed>|null */
+    private function fresh(string $id): ?array
+    {
+        if ($this->stream === null || !$this->stream->connected()) {
+            return null;
+        }
+        $entry = $this->cache[$id] ?? null;
+        if ($entry === null || !$entry['trusted']) {
+            return null;
+        }
+        if ($entry['started'] < $this->connectedAt || ($this->clock)() - $entry['at'] > self::FRESH_TTL) {
+            return null;
+        }
+
+        return $entry['flag'];
+    }
+
+    /** @param array<array-key, mixed> $flag */
+    private function remember(string $id, string $key, array $flag, float $started, bool $trusted): void
+    {
+        unset($this->cache[$id]);
+        $this->cache[$id] = [
+            'key' => $key,
+            'flag' => $flag,
+            'at' => ($this->clock)(),
+            'started' => $started,
+            'trusted' => $trusted,
+        ];
+        if (count($this->cache) > $this->cacheMax) {
+            unset($this->cache[array_key_first($this->cache)]);
+        }
+    }
+
+    /** @return array<array-key, mixed>|null */
+    private function recall(string $id): ?array
+    {
+        $entry = $this->cache[$id] ?? null;
+        if ($entry === null) {
+            return null;
+        }
+        if (($this->clock)() - $entry['at'] > self::CACHE_TTL) {
+            unset($this->cache[$id]);
+
+            return null;
+        }
+
+        return $entry['flag'];
+    }
+
+    /**
+     * The identity the server buckets on: source + profile when both are present, else the user
+     * (`Identification.hasProfile`). serialize(), not a join, so no key/id pair can collide with
+     * another; not json_encode(), which throws on an id that is not UTF-8 (S11: reads never throw).
+     */
+    private function cacheKey(string $key, FlagContext $context): string
+    {
+        $sourceId = ($this->config)()->sourceId;
+
+        return serialize(
+            Validate::present($context->profileId) && $sourceId !== null
+                ? [$key, 'profile', $sourceId, $context->profileId]
+                : [$key, 'user', $context->userId]
+        );
     }
 
     public function value(string $key, FlagContext $context, mixed $defaultValue, bool $disableExposure): mixed
@@ -305,9 +479,9 @@ final class Flags
      *
      * @param array<array-key, mixed> $flag
      */
-    private static function typed(array $flag, mixed $defaultValue): FlagDetail
+    private static function typed(array $flag, mixed $defaultValue, ?string $reasonOverride = null): FlagDetail
     {
-        $reason = $flag['reason'] ?? null;
+        $reason = $reasonOverride ?? $flag['reason'] ?? null;
         $fields = [
             'variationId' => is_int($flag['variationId'] ?? null) ? $flag['variationId'] : null,
             'valueType' => is_string($flag['valueType'] ?? null) ? $flag['valueType'] : null,

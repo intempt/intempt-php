@@ -287,12 +287,12 @@ final class Intempt
     /**
      * Returns immediately.
      *
-     * Present so the cross-SDK surface is the same everywhere. Evaluation here is remote and keeps no
-     * local store (F15, PHP-FPM), so there is nothing to wait for.
+     * Present so the cross-SDK surface is the same everywhere. Evaluation here is remote; the F15
+     * cache only remembers answers the server gave, so there is nothing to load or wait for.
      */
     public function waitForInitialization(?int $timeoutMs = null): void
     {
-        // $timeoutMs is accepted and ignored on purpose: there is no local store a timeout could
+        // $timeoutMs is accepted and ignored on purpose: there is no ruleset to load a timeout could
         // bound. Stated because PHPStan L5 does not report an unused parameter.
         unset($timeoutMs);
 

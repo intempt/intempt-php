@@ -41,8 +41,17 @@
   client (F33).
 - **`flagTimeout` option**, also accepted by `setConfig()`.
 
-No flag cache and no stream (F15): under PHP-FPM nothing survives the request, so
-every check asks the server and a failure returns the default.
+- **Flag stream and cache** (F15, the Node and Python contract): one
+  `GET …/flags/stream` per client; while it is connected an answer younger than 60 s
+  is served from memory, and a `flags_changed` event drops the changed keys at once (a
+  malformed event drops every entry). Reconnects with a backoff of 1 s doubling to
+  60 s; 45 s without a byte drops the connection. A failed read (timeout, network,
+  5xx, 429, unreadable answer) serves the last answer for up to 24 h with
+  `reason: 'cached'`; a 404 or an unserved flag forgets it. At most 10,000 entries per
+  client. PHP has no background thread: the stream moves when a flag read runs.
+- **`flagStream` option** (fixed at construction): on by default for the CLI SAPI,
+  off under PHP-FPM, CGI and mod_php, where a client lives for one request and every
+  check asks the server.
 
 ## 3.1.0 — unreleased
 
