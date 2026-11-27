@@ -13,9 +13,16 @@
   the default: read those with `choose()`.
 - **`allFlags()` returns a `FlagMap`, not an array.** It reads `POST …/flags/all`
   and records nothing; the first read of each served key from the map
-  (`$flags['k']`, `get()`, `foreach`, `toArray()`, `json_encode`) sends
-  `POST …/flags/expose` once for that map. `isset()`, `has()`, `keys()` and
-  `count()` send nothing. Code that used `array_keys($flags)` uses `$flags->keys()`.
+  (`$flags['k']`, `get()`, `foreach`, `toArray()`, `json_encode`) queues one
+  `POST …/flags/expose` for that map. `isset()`, `has()`, `keys()` and
+  `count()` queue nothing. Code that used `array_keys($flags)` uses `$flags->keys()`.
+  The read never waits on the network: the queue is sent by `flush()`, `close()`,
+  the next `allFlags()` on the same client, and at exit by a shutdown hook that
+  under PHP-FPM calls `fastcgi_finish_request()` first, so the response is not
+  held (the app's shutdown functions run before it). Each send is bounded by
+  `flagTimeout`; a timeout or network error ends that pass and keeps the rest for
+  the next one, and what `close()` or exit still cannot send is logged as not
+  recorded.
 - **No flag call throws for a caller mistake** (S11). A key that is empty or does not
   match `^[a-zA-Z0-9_-]+$` returns the default with `errorCode: FLAG_NOT_FOUND`; a
   context with no usable identity returns it with `TARGETING_KEY_MISSING`; neither
@@ -40,6 +47,8 @@
 - **`FlagsClient`**: the flag surface on its own transport, without the tracking
   client (F33).
 - **`flagTimeout` option**, also accepted by `setConfig()`.
+- **`FlagsClient::flush()`** sends the queued flag exposures; `Intempt::flush()`
+  sends them as well as the event buffer.
 
 - **Flag stream and cache** (F15, the Node and Python contract): one
   `GET …/flags/stream` per client; while it is connected an answer younger than 60 s

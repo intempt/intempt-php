@@ -50,6 +50,19 @@ final class Flags
     /** Bounded so a stream of distinct bad keys cannot grow a long-running worker's memory. */
     private const WARNED_MAX = 1_000;
 
+    /** The kinds after which the next send would most likely wait out flagTimeout as well. */
+    private const UNREACHABLE_KINDS = ['timeout', 'network'];
+
+    /**
+     * Clients with a queued exposure, held so the shutdown hook can still send it: a client freed
+     * before exit would otherwise lose its queue, and a destructor that sent it could run in the
+     * middle of a request, before the response is finished. Removed once the queue is empty.
+     *
+     * @var array<int, self> keyed by spl_object_id
+     */
+    private static array $pending = [];
+    private static bool $hooked = false;
+
     private bool $authLogged = false;
     /** @var array<string, true> */
     private array $warned = [];
@@ -66,11 +79,16 @@ final class Flags
     /** The key being read and whether the stream dropped it while the read was in flight. */
     private ?string $reading = null;
     private bool $readingStale = false;
+    /** @var list<array<string, mixed>> `/flags/expose` bodies, oldest first */
+    private array $exposures = [];
+    private bool $sending = false;
+    private readonly ?\Closure $finishRequest;
 
     /**
      * @param \Closure(): Config $config read per call, so setConfig() reaches the next read
      * @param (\Closure(): float)|null $clock seconds
      * @param (\Closure(\Closure(): void, \Closure(string, string): void, \Closure(): void): StreamHandle)|null $openStream
+     * @param (\Closure(): mixed)|null $finishRequest null: fastcgi_finish_request where the SAPI has it
      */
     public function __construct(
         private readonly Transport $transport,
@@ -78,8 +96,11 @@ final class Flags
         ?\Closure $clock = null,
         ?\Closure $openStream = null,
         private readonly int $cacheMax = self::CACHE_MAX,
+        ?\Closure $finishRequest = null,
     ) {
         $this->clock = $clock ?? static fn (): float => microtime(true);
+        $this->finishRequest = $finishRequest
+            ?? (function_exists('fastcgi_finish_request') ? fastcgi_finish_request(...) : null);
         $this->stream = ($config)()->flagStream ? new FlagStream(
             $openStream ?? fn (\Closure $onOpen, \Closure $onMessage, \Closure $onClose): StreamHandle
                 => $transport->openStream(
@@ -99,11 +120,98 @@ final class Flags
         ) : null;
     }
 
-    /** Ends the stream; later reads ask the server every time, and map reads send no exposure. */
+    /**
+     * Sends the queued exposures, then ends the stream; later reads ask the server every time, and
+     * map reads queue nothing.
+     */
     public function close(): void
     {
+        $this->settle();
         $this->closed = true;
         $this->stream?->close();
+    }
+
+    /**
+     * Sends the queued exposures in order, each bounded by flagTimeout. A timeout or network error
+     * ends the pass and keeps the rest for the next one, so an unreachable service costs one
+     * flagTimeout per flush rather than one per exposure. Never throws.
+     */
+    public function flush(): void
+    {
+        if ($this->sending) {
+            return;
+        }
+        $this->sending = true;
+        try {
+            while ($this->exposures !== []) {
+                $body = array_shift($this->exposures);
+                if (!$this->expose($body)) {
+                    break;
+                }
+            }
+        } finally {
+            $this->sending = false;
+            if ($this->exposures === []) {
+                unset(self::$pending[spl_object_id($this)]);
+            }
+        }
+    }
+
+    /**
+     * The exit path. Under FPM the response is finished first, so the user is not kept waiting on
+     * the sends; nothing is finished when there is nothing to send, because the app's own later
+     * shutdown functions can no longer write output after it.
+     */
+    public function shutdown(): void
+    {
+        if ($this->exposures === []) {
+            return;
+        }
+        if ($this->finishRequest !== null) {
+            ($this->finishRequest)();
+        }
+        $this->settle();
+    }
+
+    /** A last flush: what it could not send is reported and forgotten. */
+    private function settle(): void
+    {
+        $this->flush();
+        $left = count($this->exposures);
+        if ($left === 0) {
+            return;
+        }
+        $this->exposures = [];
+        unset(self::$pending[spl_object_id($this)]);
+        ($this->config)()->logger()->warning(sprintf(
+            '[intempt] %d flag exposure(s) were not recorded: the flag service was unreachable',
+            $left
+        ));
+    }
+
+    /** @param array<string, mixed> $body */
+    private function queue(array $body): void
+    {
+        if ($this->closed) {
+            return;
+        }
+        $this->exposures[] = $body;
+        self::$pending[spl_object_id($this)] = $this;
+        if (!self::$hooked) {
+            self::$hooked = true;
+            // Registered from inside the first hook so it runs after the app's own shutdown
+            // functions: once it finishes an FPM response, they can no longer send output.
+            register_shutdown_function(static function (): void {
+                register_shutdown_function(static function (): void {
+                    foreach (self::$pending as $flags) {
+                        try {
+                            $flags->shutdown();
+                        } catch (\Throwable) {
+                        }
+                    }
+                });
+            });
+        }
     }
 
     /**
@@ -290,6 +398,9 @@ final class Flags
      */
     public function all(FlagContext $context): FlagMap
     {
+        // The CLI bound: a long-running worker may never reach shutdown, and the queue only grows
+        // through maps, so it is sent here, at the next prefetch, rather than on a map read.
+        $this->flush();
         if (!$this->answerable($context, null)) {
             return new FlagMap([], [], static function (): void {
             });
@@ -317,30 +428,27 @@ final class Flags
         return new FlagMap(
             $values,
             $served,
-            fn (string $key, int $variationId) => $this->expose($request, $sessionId, $key, $variationId)
+            fn (string $key, int $variationId) => $this->queue($request + [
+                'key' => $key,
+                'variationId' => $variationId,
+                'sessionId' => $sessionId,
+            ])
         );
     }
 
     /**
-     * Synchronous, unlike Node's background send: PHP has no background thread, and a shutdown hook
-     * never runs in a long-lived worker. Bounded by flagTimeout. The read is already answered, so a
-     * lost exposure costs one data point and never a value or a throw; it is not an onFlagError,
-     * because no read failed.
+     * The read is already answered, so a lost exposure costs one data point and never a value or a
+     * throw; it is not an onFlagError, because no read failed.
      *
-     * @param array<string, mixed> $request
+     * @param array<string, mixed> $body
+     * @return bool false when the service looks unreachable
      */
-    private function expose(array $request, ?string $sessionId, string $key, int $variationId): void
+    private function expose(array $body): bool
     {
-        if ($this->closed) {
-            return;
-        }
         try {
-            $this->post(self::EXPOSE, $request + [
-                'key' => $key,
-                'variationId' => $variationId,
-                'sessionId' => $sessionId,
-            ]);
+            $this->post(self::EXPOSE, $body);
         } catch (\Throwable $e) {
+            $key = (string) $body['key'];
             $error = self::classify($key, $e);
             $this->warnOnce('expose:' . $error->kind, sprintf(
                 '[intempt] flag exposure for "%s" was not recorded (%s%s); further %s failures are not logged',
@@ -349,7 +457,11 @@ final class Flags
                 $error->status === null ? '' : ' ' . $error->status,
                 $error->kind
             ));
+
+            return !in_array($error->kind, self::UNREACHABLE_KINDS, true);
         }
+
+        return true;
     }
 
     /**

@@ -145,7 +145,7 @@ try {
     $limits = $intempt->jsonVariation('rate_limits', $context, ['perMinute' => 60]);
     echo 'jsonVariation -> ' . json_encode($limits) . PHP_EOL;
 
-    // allFlags records nothing; reading a key from the map records that one
+    // allFlags records nothing; reading a key from the map queues that one
     // key's exposure, so listing the keys here records none.
     $flags = $intempt->allFlags($context);
     echo 'allFlags   -> ' . count($flags) . ' key(s): '

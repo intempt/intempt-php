@@ -4,8 +4,10 @@
  * Exposure is chosen by route (F32 hybrid exposure).
  *
  * `/flags/evaluate` records the exposure on the server. `/flags/all` records nothing, so the map
- * allFlags() returns reports it: the first read of each served key sends `/flags/expose` once for
- * that map. A prefetch of 12 flags of which code reads one records one exposure, not 12.
+ * allFlags() returns reports it: the first read of each served key queues one `/flags/expose` for
+ * that map. A prefetch of 12 flags of which code reads one records one exposure, not 12. The read
+ * never waits on the network (Beso 2026-11-27): the queue is sent by flush(), close(), the next
+ * allFlags() and the shutdown hook, so exposures() flushes before it looks.
  *
  * Copyright 2026 Intempt Technologies
  * Licensed under the Apache License, Version 2.0.
@@ -15,12 +17,23 @@ declare(strict_types=1);
 
 namespace Intempt\Tests;
 
+use Intempt\Config;
 use Intempt\FlagContext;
 use Intempt\FlagError;
 use Intempt\FlagMap;
+use Intempt\Flags;
+use Intempt\Intempt;
+use Intempt\Transport;
 
 final class ExposureTest extends TestCase
 {
+    private ?Intempt $intempt = null;
+
+    /** @param array<string, mixed> $overrides */
+    private function intempt(array $overrides = []): Intempt
+    {
+        return $this->intempt = $this->client($overrides);
+    }
     private function path(string $route): string
     {
         return sprintf('/v1/%s/projects/%s%s', self::ORG, self::PROJECT, $route);
@@ -34,6 +47,14 @@ final class ExposureTest extends TestCase
 
     /** @return list<array<string, mixed>> */
     private function exposures(): array
+    {
+        $this->intempt?->flush();
+
+        return $this->sentExposures();
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function sentExposures(): array
     {
         $out = [];
         foreach (self::server()->requests() as $request) {
@@ -56,11 +77,38 @@ final class ExposureTest extends TestCase
         return $flags;
     }
 
+    /** The fake server is single-threaded: the next request waits until a delayed reply is out. */
+    private function awaitSlowReply(): void
+    {
+        usleep(1_400_000);
+    }
+
+    /** @param (\Closure(): void)|null $finishRequest */
+    private function bareFlags(?\Closure $finishRequest): Flags
+    {
+        $config = Config::resolve([
+            'org' => self::ORG,
+            'project' => self::PROJECT,
+            'apiKey' => self::API_KEY,
+            'sourceId' => self::SOURCE,
+            'host' => self::server()->host(),
+            'scheme' => 'http',
+            'logger' => $this->logger,
+            'flagStream' => false,
+        ]);
+
+        return new Flags(
+            new Transport($config, $config->credentials),
+            static fn (): Config => $config,
+            finishRequest: $finishRequest,
+        );
+    }
+
     private function prefetch(?FlagContext $context = null): FlagMap
     {
         $this->expectAll($this->twelveServed());
 
-        return $this->client()->allFlags($context ?? new FlagContext(userId: 'u-1', sessionId: 'sess-9'));
+        return ($this->intempt ?? $this->intempt())->allFlags($context ?? new FlagContext(userId: 'u-1', sessionId: 'sess-9'));
     }
 
     public function testASingleReadGoesToEvaluateWhichRecordsOnTheServer(): void
@@ -183,7 +231,7 @@ final class ExposureTest extends TestCase
             ['key' => 'anon', 'value' => 'x'],
             ['key' => 'stringly', 'value' => 'x', 'variationId' => '9'],
         ]);
-        $flags = $this->client()->allFlags(new FlagContext(userId: 'u-1'));
+        $flags = $this->intempt()->allFlags(new FlagContext(userId: 'u-1'));
 
         self::assertNull($flags['off']);
         self::assertSame('x', $flags['anon']);
@@ -195,7 +243,7 @@ final class ExposureTest extends TestCase
     {
         $errors = [];
         $this->expectAll($this->twelveServed());
-        $flags = $this->client(['onFlagError' => static function (FlagError $e) use (&$errors): void {
+        $flags = $this->intempt(['onFlagError' => static function (FlagError $e) use (&$errors): void {
             $errors[] = $e;
         }])->allFlags(new FlagContext(userId: 'u-1'));
         self::server()->expect(500, '{}');
@@ -203,6 +251,7 @@ final class ExposureTest extends TestCase
 
         self::assertSame(1, $flags['f1']);
         self::assertSame(2, $flags['f2']);
+        $this->intempt?->flush();
         self::assertSame([], $errors);
         $warnings = $this->logger->matching('warning', 'was not recorded');
         self::assertCount(1, $warnings);
@@ -210,22 +259,208 @@ final class ExposureTest extends TestCase
         self::assertStringContainsString('server 500', $warnings[0]);
     }
 
-    public function testAnExposeIsBoundedByFlagTimeout(): void
+    public function testAMapReadSendsNothingUntilTheQueueIsFlushed(): void
     {
-        $this->expectAll($this->twelveServed());
-        $flags = $this->client(['flagTimeout' => 0.2])->allFlags(new FlagContext(userId: 'u-1'));
+        $flags = $this->prefetch();
+
+        self::assertSame(1, $flags['f1']);
+        self::assertSame([], $this->sentExposures());
+        self::assertCount(1, self::server()->requests());
+
+        $this->intempt?->flush();
+        self::assertSame(['f1'], array_column($this->sentExposures(), 'key'));
+    }
+
+    public function testAMapReadDoesNotWaitForASlowExposeReply(): void
+    {
+        $flags = $this->prefetch();
         self::server()->expect(202, '', delayMs: 1_500);
 
         $started = microtime(true);
         self::assertSame(1, $flags['f1']);
+        self::assertLessThan(0.5, microtime(true) - $started);
+    }
+
+    public function testAFlushIsBoundedByFlagTimeout(): void
+    {
+        $this->expectAll($this->twelveServed());
+        $flags = $this->intempt(['flagTimeout' => 0.2])->allFlags(new FlagContext(userId: 'u-1'));
+        $flags['f1'];
+        self::server()->expect(202, '', delayMs: 1_500);
+
+        $started = microtime(true);
+        $this->intempt?->flush();
         self::assertLessThan(1.2, microtime(true) - $started);
         self::assertTrue($this->logger->has('warning', '(timeout)'));
+        $this->awaitSlowReply();
+    }
+
+    public function testATimeoutEndsTheFlushAndTheRestIsSentByTheNextOne(): void
+    {
+        $this->expectAll($this->twelveServed());
+        $flags = $this->intempt(['flagTimeout' => 0.2])->allFlags(new FlagContext(userId: 'u-1'));
+        $flags['f1'];
+        $flags['f2'];
+        $flags['f3'];
+        self::server()->expect(202, '', delayMs: 1_500);
+
+        $this->intempt?->flush();
+        $this->awaitSlowReply();
+        self::assertSame(['f1'], array_column($this->sentExposures(), 'key'));
+
+        $this->intempt?->flush();
+        self::assertSame(['f1', 'f2', 'f3'], array_column($this->sentExposures(), 'key'));
+    }
+
+    public function testAServerErrorDoesNotEndTheFlush(): void
+    {
+        $flags = $this->prefetch();
+        $flags['f1'];
+        $flags['f2'];
+        self::server()->expect(500, '{}');
+
+        self::assertSame(['f1', 'f2'], array_column($this->exposures(), 'key'));
+    }
+
+    public function testCloseSendsTheQueuedExposures(): void
+    {
+        $flags = $this->prefetch();
+        $flags['f5'];
+        $this->intempt?->close();
+
+        self::assertSame([[
+            'identification' => ['userId' => 'u-1', 'sourceId' => self::SOURCE],
+            'device' => 'all',
+            'key' => 'f5',
+            'variationId' => 105,
+            'sessionId' => 'sess-9',
+        ]], $this->sentExposures());
+    }
+
+    public function testCloseReportsWhatItCouldNotSendAndForgetsIt(): void
+    {
+        $this->expectAll($this->twelveServed());
+        $client = $this->intempt(['flagTimeout' => 0.2]);
+        $flags = $client->allFlags(new FlagContext(userId: 'u-1'));
+        $flags['f1'];
+        $flags['f2'];
+        $flags['f3'];
+        self::server()->expect(202, '', delayMs: 1_500);
+
+        $client->close();
+        $this->awaitSlowReply();
+
+        self::assertSame(['f1'], array_column($this->sentExposures(), 'key'));
+        self::assertTrue($this->logger->has('warning', '2 flag exposure(s) were not recorded'));
+    }
+
+    public function testTheNextAllFlagsSendsTheQueuedExposuresFirst(): void
+    {
+        $flags = $this->prefetch();
+        $flags['f1'];
+        $this->prefetch();
+
+        $routes = array_map(
+            fn (array $r): string => substr($r['path'], strlen($this->path(''))),
+            self::server()->requests()
+        );
+        self::assertSame(['/flags/all', '/flags/expose', '/flags/all'], $routes);
+    }
+
+    public function testTheShutdownHookFinishesTheResponseBeforeItSends(): void
+    {
+        $sentWhenFinished = [];
+        $flags = $this->bareFlags(function () use (&$sentWhenFinished): void {
+            $sentWhenFinished[] = count(self::server()->requests());
+        });
+        $this->expectAll($this->twelveServed());
+        $map = $flags->all(new FlagContext(userId: 'u-1', sessionId: 's-1'));
+        $map['f1'];
+        $map['f2'];
+
+        $flags->shutdown();
+
+        self::assertSame([1], $sentWhenFinished);
+        self::assertSame(['f1', 'f2'], array_column($this->sentExposures(), 'key'));
+        self::assertSame('s-1', $this->sentExposures()[0]['sessionId']);
+    }
+
+    public function testTheShutdownHookLeavesTheResponseAloneWhenNothingIsQueued(): void
+    {
+        $finished = 0;
+        $flags = $this->bareFlags(function () use (&$finished): void {
+            ++$finished;
+        });
+        $this->expectAll($this->twelveServed());
+        $flags->all(new FlagContext(userId: 'u-1'))->has('f1');
+
+        $flags->shutdown();
+
+        self::assertSame(0, $finished);
+        self::assertCount(1, self::server()->requests());
+    }
+
+    public function testAQueueIsHeldUntilSentThenTheClientCanBeFreed(): void
+    {
+        $flags = $this->bareFlags(null);
+        $this->expectAll($this->twelveServed());
+        $flags->all(new FlagContext(userId: 'u-1'))['f1'];
+        $ref = \WeakReference::create($flags);
+
+        $flags = null;
+        gc_collect_cycles();
+        $held = $ref->get();
+        self::assertNotNull($held, 'a client with a queued exposure was freed before it was sent');
+
+        $held->flush();
+        $held = null;
+        gc_collect_cycles();
+        self::assertNull($ref->get(), 'a client with nothing queued is still held');
+        self::assertSame(['f1'], array_column($this->sentExposures(), 'key'));
+    }
+
+    public function testAnExposureQueuedBeforeExitIsSentByTheShutdownHook(): void
+    {
+        $this->expectAll($this->twelveServed());
+        $script = (string) tempnam(sys_get_temp_dir(), 'intempt-exit');
+        file_put_contents($script, sprintf(
+            <<<'PHP'
+                <?php
+                require %s;
+                $client = new Intempt\Intempt([
+                    'org' => %s, 'project' => %s, 'apiKey' => %s, 'sourceId' => %s,
+                    'host' => %s, 'scheme' => 'http', 'flagStream' => false,
+                ]);
+                $flags = $client->allFlags(new Intempt\FlagContext(userId: 'u-1', sessionId: 'exit-1'));
+                echo $flags['f4'];
+                exit(0);
+                PHP,
+            var_export(dirname(__DIR__) . '/vendor/autoload.php', true),
+            var_export(self::ORG, true),
+            var_export(self::PROJECT, true),
+            var_export(self::API_KEY, true),
+            var_export(self::SOURCE, true),
+            var_export(self::server()->host(), true),
+        ));
+
+        exec(sprintf("%s %s 2>/dev/null", escapeshellarg(PHP_BINARY), escapeshellarg($script)), $output, $status);
+        @unlink($script);
+
+        self::assertSame(0, $status, implode("\n", $output));
+        self::assertSame('4', end($output));
+        self::assertSame([[
+            'identification' => ['userId' => 'u-1', 'sourceId' => self::SOURCE],
+            'device' => 'all',
+            'key' => 'f4',
+            'variationId' => 104,
+            'sessionId' => 'exit-1',
+        ]], $this->sentExposures());
     }
 
     public function testNothingIsSentAfterTheClientIsClosed(): void
     {
         $this->expectAll($this->twelveServed());
-        $client = $this->client();
+        $client = $this->intempt();
         $flags = $client->allFlags(new FlagContext(userId: 'u-1'));
         $client->close();
 
@@ -236,7 +471,7 @@ final class ExposureTest extends TestCase
     public function testADigitOnlyKeyStaysAStringAndIsReported(): void
     {
         $this->expectAll([['key' => '2024', 'value' => 'promo', 'variationId' => 3]]);
-        $flags = $this->client()->allFlags(new FlagContext(userId: 'u-1'));
+        $flags = $this->intempt()->allFlags(new FlagContext(userId: 'u-1'));
 
         self::assertSame(['2024'], $flags->keys());
         foreach ($flags as $key => $value) {

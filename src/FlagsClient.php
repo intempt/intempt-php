@@ -87,6 +87,12 @@ final class FlagsClient
         return $this->flags->all($context);
     }
 
+    /** Sends the flag exposures that allFlags() maps have queued; close() and exit send them too. */
+    public function flush(): void
+    {
+        $this->flags->flush();
+    }
+
     public function close(): void
     {
         $this->closed = true;

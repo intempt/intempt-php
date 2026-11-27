@@ -58,7 +58,7 @@ By default each call sends one request and returns when the server responds.
 | `variation($key, $context, $default, $disableExposure = false)` | `mixed` | `POST …/flags/evaluate` (`…/flags/all` with `$disableExposure`) |
 | `variationDetail($key, $context, $default, $disableExposure = false)` | `FlagDetail` | as `variation` |
 | `boolVariation` / `stringVariation` / `numberVariation` / `jsonVariation` | typed value | as `variation` |
-| `allFlags($context)` | `FlagMap` | `POST …/flags/all`; first read of each served key `POST …/flags/expose` |
+| `allFlags($context)` | `FlagMap` | `POST …/flags/all`; first read of each served key queues `POST …/flags/expose`, sent after the response or by `flush()` |
 | `choose($context, $names, $groups, $disableExposure = false)` | `list<Choice>` | `POST …/optimization/choose-api` |
 | `optIn()` / `optOut()` / `isOptedIn()` / `hasOptedOut()` | — | — |
 | `flush()` / `close()` | `array{sent, failed}` | — |

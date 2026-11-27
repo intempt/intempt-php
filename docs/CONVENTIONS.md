@@ -41,11 +41,13 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
 **Exposure is chosen by route (F32).** `variation()` reads `/flags/evaluate`, which records the
 exposure on the server. `disableExposure: true` reads `/flags/all` with that one key, which records
 nothing, for a pre-render or prefetch. `allFlags()` reads `/flags/all` and returns a `FlagMap`: the
-first read of each served key (`$flags['k']`, `get()`, `foreach`, `toArray()`, `json_encode`) sends
-`/flags/expose` once for that map; `isset()`, `has()`, `keys()` and `count()` send nothing. The
-expose is synchronous, bounded by `flagTimeout`, because PHP has no background thread and a
-shutdown hook never runs in a long-lived worker; a failed one is logged once per kind and never
-reaches the caller. Flags never go through `/optimization/choose-api` (D20); experiments and
+first read of each served key (`$flags['k']`, `get()`, `foreach`, `toArray()`, `json_encode`) queues
+one `/flags/expose` for that map; `isset()`, `has()`, `keys()` and `count()` queue nothing. A read
+never waits on the network (Beso 2026-11-27): the queue is sent by `flush()`, `close()`, the next
+`allFlags()` on that client (the bound for a long-running worker, which may never reach shutdown),
+and a shutdown hook that under FPM calls `fastcgi_finish_request()` first, so the response is not
+held. Each send is bounded by `flagTimeout`; a timeout or network error ends that pass and keeps the
+rest for the next one, and a failed send is logged once per kind and never reaches the caller. Flags never go through `/optimization/choose-api` (D20); experiments and
 personalizations are read with `choose()`. A read answered from the F15 cache (stream connected,
 answer under 60 s old) sends nothing, so it records no exposure, as in Node. The stream has no
 thread of its own: `Flags::detail()` pumps it before reading the cache and again after the server

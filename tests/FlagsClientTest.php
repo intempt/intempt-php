@@ -75,6 +75,24 @@ final class FlagsClientTest extends TestCase
         );
     }
 
+    public function testFlushAndCloseSendTheQueuedExposures(): void
+    {
+        $client = $this->flags();
+        self::server()->expect(200, '{"flags":[{"key":"a","value":1,"variationId":2},{"key":"b","value":2,"variationId":3}]}');
+        $flags = $client->allFlags(new FlagContext(userId: 'u-1', sessionId: 's-1'));
+        $flags['a'];
+        self::assertSame(['/flags/all'], $this->routes());
+
+        $client->flush();
+        self::assertSame(['/flags/all', '/flags/expose'], $this->routes());
+        self::assertSame('s-1', self::server()->requests()[1]['body']['sessionId']);
+
+        $flags['b'];
+        $client->close();
+        self::assertSame(['/flags/all', '/flags/expose', '/flags/expose'], $this->routes());
+        self::assertSame('b', self::server()->requests()[2]['body']['key']);
+    }
+
     public function testItUsesTheFlagTimeout(): void
     {
         self::server()->expect(200, '{"key":"k","value":"late"}', delayMs: 1_500);

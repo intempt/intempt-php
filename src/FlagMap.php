@@ -12,9 +12,10 @@ namespace Intempt;
 /**
  * The flags allFlags() returned, key => value, read-only.
  *
- * `/flags/all` records no exposure, so this map reports it: the first read of each served key sends
- * `/flags/expose` once for this map (F32). Counting the prefetch would mark every page load as
- * exposed and dilute the experiment. What counts as a read:
+ * `/flags/all` records no exposure, so this map reports it: the first read of each served key queues
+ * one `/flags/expose` for this map (F32), which Flags sends after the response, never during the
+ * read. Counting the prefetch would mark every page load as exposed and dilute the experiment. What
+ * counts as a read:
  *
  *  - `$flags['k']`, `$flags['k'] ?? $x`, get(): records that key;
  *  - foreach, toArray(), json_encode(): read every value, so record every served key they reach;

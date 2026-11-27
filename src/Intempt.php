@@ -376,13 +376,17 @@ final class Intempt
 
     /**
      * Drain the buffer and say how many events were sent and how many failed. Events kept because
-     * the server was unreachable are in neither count. A no-op (0/0) when batching is off.
+     * the server was unreachable are in neither count; the counts are 0/0 when batching is off.
+     * Also sends the flag exposures that allFlags() maps have queued, which the counts leave out.
      *
      * @return array{sent: int, failed: int}
      */
     public function flush(): array
     {
-        return $this->buffer?->flush() ?? ['sent' => 0, 'failed' => 0];
+        $result = $this->buffer?->flush() ?? ['sent' => 0, 'failed' => 0];
+        $this->flags->flush();
+
+        return $result;
     }
 
     /**
