@@ -140,8 +140,8 @@ try {
     $cta = $intempt->stringVariation('pricing_cta', $context, 'Get started');
     echo 'variation  -> pricing_cta = ' . $cta . PHP_EOL;
 
-    // A JSON body comes back as-is. An object gives string keys, an array gives
-    // a list — hence array-key, not string.
+    // Any JSON value comes back as-is: an object gives string keys, an array a
+    // list, a scalar itself. A scalar default would accept only its own type.
     $limits = $intempt->jsonVariation('rate_limits', $context, ['perMinute' => 60]);
     echo 'jsonVariation -> ' . json_encode($limits) . PHP_EOL;
 

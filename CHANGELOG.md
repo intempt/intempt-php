@@ -23,6 +23,13 @@
   `flagTimeout`; a timeout or network error ends that pass and keeps the rest for
   the next one, and what `close()` or exit still cannot send is logged as not
   recorded.
+- **`jsonVariation()` takes and returns `mixed`, not `array`** (F30 #4, as Node,
+  Python and Swift). A served string, number or boolean is returned instead
+  of the default; an object is still an associative array. The value is typed
+  against the default as every read is: an array default asks for any JSON value
+  unless the server declares another `valueType`, a scalar default asks for that
+  scalar type, a `null` default accepts anything, and a flag that serves `null`
+  returns the default. Code that typed the result as `array` checks it.
 - **No flag call throws for a caller mistake** (S11). A key that is empty or does not
   match `^[a-zA-Z0-9_-]+$` returns the default with `errorCode: FLAG_NOT_FOUND`; a
   context with no usable identity returns it with `TARGETING_KEY_MISSING`; neither

@@ -379,17 +379,12 @@ final class Flags
     }
 
     /**
-     * F30 #4 accepts any JSON value; this call's return type is array, so a served scalar returns
-     * the default here and only variationDetail() can carry it.
-     *
-     * @param array<array-key, mixed> $defaultValue
-     * @return array<array-key, mixed>
+     * Any JSON value, scalars included (F30 #4), as Node and Python: the type is checked against the
+     * default like every read, so a null default accepts any value and a served null is the default.
      */
-    public function json(string $key, FlagContext $context, array $defaultValue, bool $disableExposure): array
+    public function json(string $key, FlagContext $context, mixed $defaultValue, bool $disableExposure): mixed
     {
-        $value = $this->value($key, $context, $defaultValue, $disableExposure);
-
-        return is_array($value) ? $value : $defaultValue;
+        return $this->value($key, $context, $defaultValue, $disableExposure);
     }
 
     /**

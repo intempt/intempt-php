@@ -268,17 +268,17 @@ final class Intempt
     }
 
     /**
-     * A JSON object or array body. Keyed `array-key`, not `string`: a JSON array decodes to a list.
-     *
-     * @param array<array-key, mixed> $defaultValue
-     * @return array<array-key, mixed>
+     * Any JSON value: an object decodes to an associative array, as every body the SDK reads does.
+     * Typed against the default like the other calls: an array default accepts any JSON value unless
+     * the server declares another valueType, a scalar default only its own type, null anything. A
+     * flag that serves null returns the default.
      */
     public function jsonVariation(
         string $key,
         FlagContext $context,
-        array $defaultValue,
+        mixed $defaultValue,
         bool $disableExposure = false,
-    ): array {
+    ): mixed {
         $this->assertOpen();
 
         return $this->flags->json($key, $context, $defaultValue, $disableExposure);

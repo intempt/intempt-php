@@ -262,12 +262,53 @@ final class FlagDetailTest extends TestCase
         self::assertSame(0, $client->numberVariation('k', $this->context(), 0));
     }
 
-    public function testJsonVariationReturnsTheDefaultForAScalarItsArrayTypeCannotHold(): void
+    /** @return array<string, array{0: mixed}> */
+    public static function jsonValues(): array
     {
-        // F30 #4 accepts any JSON value, but jsonVariation() returns array, so a scalar cannot come
-        // back through it; variationDetail() with an array default does return the scalar.
-        $this->expectFlag(['key' => 'k', 'value' => 'not-an-array', 'valueType' => 'json']);
+        return [
+            'a string' => ['not-an-array'],
+            'an integer' => [7],
+            'a float' => [1.5],
+            'false' => [false],
+            'an object, as an associative array' => [['tier' => 'gold', 'limits' => ['perMinute' => 60]]],
+            'an array' => [['a', 'b']],
+            'an empty object' => [[]],
+        ];
+    }
+
+    /** F30 #4, as Node, Python and Swift: any JSON value comes back through jsonVariation(). */
+    #[\PHPUnit\Framework\Attributes\DataProvider('jsonValues')]
+    public function testJsonVariationReturnsAnyJsonValue(mixed $value): void
+    {
+        $this->expectFlag(['key' => 'k', 'value' => $value, 'valueType' => 'json']);
+
+        self::assertSame($value, $this->client()->jsonVariation('k', $this->context(), ['fallback' => true]));
+    }
+
+    public function testJsonVariationReturnsTheDefaultWhenTheFlagServesNull(): void
+    {
+        $this->expectFlag(['key' => 'k', 'value' => null, 'valueType' => 'json', 'reason' => 'off']);
 
         self::assertSame(['fallback' => true], $this->client()->jsonVariation('k', $this->context(), ['fallback' => true]));
+    }
+
+    public function testJsonVariationTakesAScalarOrNullDefault(): void
+    {
+        $client = $this->client();
+        $this->expectFlag(['key' => 'k', 'value' => null, 'valueType' => 'json']);
+        self::assertSame(3, $client->jsonVariation('k', $this->context(), 3));
+        $this->expectFlag(['key' => 'k', 'value' => ['a' => 1], 'valueType' => 'json']);
+        self::assertSame(['a' => 1], $client->jsonVariation('k', $this->context(), null));
+        $this->expectFlag(['key' => 'k', 'value' => null, 'valueType' => 'json']);
+        self::assertNull($client->jsonVariation('k', $this->context(), null));
+    }
+
+    public function testJsonVariationChecksTheTypeAgainstItsDefaultAsNodeAndPythonDo(): void
+    {
+        $client = $this->client();
+        $this->expectFlag(['key' => 'k', 'value' => 7, 'valueType' => 'json']);
+        self::assertSame(0, $client->jsonVariation('k', $this->context(), 0));
+        $this->expectFlag(['key' => 'k', 'value' => 'x', 'valueType' => 'string']);
+        self::assertSame([], $client->jsonVariation('k', $this->context(), []));
     }
 }

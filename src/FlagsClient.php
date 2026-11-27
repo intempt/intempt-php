@@ -69,11 +69,8 @@ final class FlagsClient
         return $this->variation($key, $context, $defaultValue, $disableExposure);
     }
 
-    /**
-     * @param array<array-key, mixed> $defaultValue
-     * @return array<array-key, mixed>
-     */
-    public function jsonVariation(string $key, FlagContext $context, array $defaultValue, bool $disableExposure = false): array
+    /** Any JSON value; see Intempt::jsonVariation(). */
+    public function jsonVariation(string $key, FlagContext $context, mixed $defaultValue, bool $disableExposure = false): mixed
     {
         $this->assertOpen();
 

@@ -75,6 +75,13 @@ final class FlagsClientTest extends TestCase
         );
     }
 
+    public function testJsonVariationReturnsAJsonScalar(): void
+    {
+        self::server()->expect(200, '{"key":"k","value":"plain","valueType":"json"}');
+
+        self::assertSame('plain', $this->flags()->jsonVariation('k', $this->context(), ['d' => 1]));
+    }
+
     public function testFlushAndCloseSendTheQueuedExposures(): void
     {
         $client = $this->flags();
