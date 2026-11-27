@@ -49,6 +49,9 @@
   5xx, 429, unreadable answer) serves the last answer for up to 24 h with
   `reason: 'cached'`; a 404 or an unserved flag forgets it. At most 10,000 entries per
   client. PHP has no background thread: the stream moves when a flag read runs.
+  **Exposure counts change in long-running processes:** a repeat read answered from
+  memory sends no `/flags/evaluate`, so the server records no exposure for it (as in
+  Node).
 - **`flagStream` option** (fixed at construction): on by default for the CLI SAPI,
   off under PHP-FPM, CGI and mod_php, where a client lives for one request and every
   check asks the server.

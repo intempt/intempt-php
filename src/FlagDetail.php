@@ -8,8 +8,9 @@ namespace Intempt;
  * A value and why it was returned, from variationDetail() (F6).
  *
  * `$reason` is the server's reason passed through unmapped (targeted, not_targeted, not_in_rollout,
- * off, killed, not_client_side, or one added later), `off` when an older server sent none, or
- * `error` when the default came back for a known cause. Then `$errorCode` names it in OpenFeature
+ * off, killed, not_client_side, or one added later), `off` when an older server sent none,
+ * `cached` when the read failed and the last answer was served (F15), or `error` when the default
+ * came back for a known cause. Then `$errorCode` names it in OpenFeature
  * terms: FLAG_NOT_FOUND, TYPE_MISMATCH, TARGETING_KEY_MISSING or GENERAL, and `$error` says how the
  * call itself failed when it did.
  */
