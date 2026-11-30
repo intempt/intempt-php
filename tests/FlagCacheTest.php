@@ -502,6 +502,23 @@ final class FlagCacheTest extends TestCase
         self::assertSame('cached', $flags->detail('k', self::ctx(), 'grey', true)->reason);
     }
 
+    public function testAFreshAnswerFromADisableExposureReadDoesNotAnswerALaterRecordedRead(): void
+    {
+        $flags = $this->flags();
+        $all = '{"flags":[{"key":"k","value":"blue","valueType":"string","variationId":1,"reason":"targeted"}]}';
+        self::server()->expect(200, $all);
+        self::server()->expect(200, $all);
+        $flags->value('k', self::ctx(), 'grey', true);
+        $this->stream()->open();
+        $flags->value('k', self::ctx(), 'grey', true);
+        $before = self::asked();
+        self::serve('blue');
+
+        $flags->value('k', self::ctx(), 'grey', false);
+
+        self::assertSame($before + 1, self::asked());
+    }
+
     public function testAnUnknownKeyOnADisableExposureReadForgetsTheEntry(): void
     {
         $flags = $this->flags(['flagStream' => false]);

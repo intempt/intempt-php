@@ -70,7 +70,7 @@ final class Flags
     /**
      * Re-inserted on every write, so array order is age order and the first key is the oldest.
      *
-     * @var array<string, array{key: string, flag: array<array-key, mixed>, at: float, started: float, trusted: bool}>
+     * @var array<string, array{key: string, flag: array<array-key, mixed>, at: float, started: float, trusted: bool, recorded: bool}>
      */
     private array $cache = [];
     private readonly ?FlagStream $stream;
@@ -263,7 +263,7 @@ final class Flags
         $this->stream?->start();
         $this->stream?->pump();
         $id = $this->cacheKey($key, $context);
-        $fresh = $this->fresh($id);
+        $fresh = $this->fresh($id, $disableExposure);
         if ($fresh !== null) {
             return self::typed($fresh, $defaultValue);
         }
@@ -304,7 +304,7 @@ final class Flags
             // Off, killed or not targeted: forgotten, so an outage cannot serve the old value again.
             unset($this->cache[$id]);
         } else {
-            $this->remember($id, $key, $flag, $started, $trusted);
+            $this->remember($id, $key, $flag, $started, $trusted, !$disableExposure);
         }
 
         return self::typed($flag, $defaultValue);
@@ -335,13 +335,18 @@ final class Flags
     }
 
     /** @return array<array-key, mixed>|null */
-    private function fresh(string $id): ?array
+    private function fresh(string $id, bool $disableExposure): ?array
     {
         if ($this->stream === null || !$this->stream->connected()) {
             return null;
         }
         $entry = $this->cache[$id] ?? null;
         if ($entry === null || !$entry['trusted']) {
+            return null;
+        }
+        // An answer read without exposure must not stand in for a recording read, or the exposure
+        // would never be sent. The fallback in recall() is shared: an outage records nothing anyway.
+        if (!$disableExposure && !$entry['recorded']) {
             return null;
         }
         if ($entry['started'] < $this->connectedAt || ($this->clock)() - $entry['at'] > self::FRESH_TTL) {
@@ -352,7 +357,7 @@ final class Flags
     }
 
     /** @param array<array-key, mixed> $flag */
-    private function remember(string $id, string $key, array $flag, float $started, bool $trusted): void
+    private function remember(string $id, string $key, array $flag, float $started, bool $trusted, bool $recorded): void
     {
         unset($this->cache[$id]);
         $this->cache[$id] = [
@@ -361,6 +366,7 @@ final class Flags
             'at' => ($this->clock)(),
             'started' => $started,
             'trusted' => $trusted,
+            'recorded' => $recorded,
         ];
         if (count($this->cache) > $this->cacheMax) {
             unset($this->cache[array_key_first($this->cache)]);
