@@ -519,6 +519,45 @@ final class FlagCacheTest extends TestCase
         self::assertSame($before + 1, self::asked());
     }
 
+    public function testARecordingReadInAnotherSessionIsNotAnsweredFromTheCache(): void
+    {
+        $flags = $this->flags();
+        $this->prime($flags, 'k', new FlagContext('u-1', null, 's-1'));
+        $before = self::asked();
+        self::serve('blue');
+
+        $flags->value('k', new FlagContext('u-1', null, 's-2'), 'grey', false);
+
+        self::assertSame($before + 1, self::asked());
+    }
+
+    public function testASessionIdOnlyDifferingInWhitespaceOrBlanknessIsTheSameSession(): void
+    {
+        $flags = $this->flags();
+        $this->prime($flags, 'k', new FlagContext('u-1', null, 's-1'));
+        $before = self::asked();
+
+        $flags->value('k', new FlagContext('u-1', null, ' s-1 '), 'grey', false);
+        self::assertSame($before, self::asked());
+
+        $flags = $this->flags();
+        $this->prime($flags, 'k', new FlagContext('u-1', null, '  '));
+        $before = self::asked();
+        $flags->value('k', new FlagContext('u-1'), 'grey', false);
+        self::assertSame($before, self::asked());
+    }
+
+    public function testADisableExposureReadStillUsesAFreshEntryFromAnotherSession(): void
+    {
+        $flags = $this->flags();
+        $this->prime($flags, 'k', new FlagContext('u-1', null, 's-1'));
+        $before = self::asked();
+
+        $flags->value('k', new FlagContext('u-1', null, 's-2'), 'grey', true);
+
+        self::assertSame($before, self::asked());
+    }
+
     public function testAnUnknownKeyOnADisableExposureReadForgetsTheEntry(): void
     {
         $flags = $this->flags(['flagStream' => false]);

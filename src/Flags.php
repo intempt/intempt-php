@@ -70,7 +70,7 @@ final class Flags
     /**
      * Re-inserted on every write, so array order is age order and the first key is the oldest.
      *
-     * @var array<string, array{key: string, flag: array<array-key, mixed>, at: float, started: float, trusted: bool, recorded: bool}>
+     * @var array<string, array{key: string, flag: array<array-key, mixed>, at: float, started: float, trusted: bool, recorded: bool, session: ?string}>
      */
     private array $cache = [];
     private readonly ?FlagStream $stream;
@@ -263,7 +263,7 @@ final class Flags
         $this->stream?->start();
         $this->stream?->pump();
         $id = $this->cacheKey($key, $context);
-        $fresh = $this->fresh($id, $disableExposure);
+        $fresh = $this->fresh($id, $disableExposure, $context->sessionId);
         if ($fresh !== null) {
             return self::typed($fresh, $defaultValue);
         }
@@ -304,7 +304,7 @@ final class Flags
             // Off, killed or not targeted: forgotten, so an outage cannot serve the old value again.
             unset($this->cache[$id]);
         } else {
-            $this->remember($id, $key, $flag, $started, $trusted, !$disableExposure);
+            $this->remember($id, $key, $flag, $started, $trusted, !$disableExposure, $context->sessionId);
         }
 
         return self::typed($flag, $defaultValue);
@@ -335,7 +335,7 @@ final class Flags
     }
 
     /** @return array<array-key, mixed>|null */
-    private function fresh(string $id, bool $disableExposure): ?array
+    private function fresh(string $id, bool $disableExposure, ?string $sessionId): ?array
     {
         if ($this->stream === null || !$this->stream->connected()) {
             return null;
@@ -349,6 +349,11 @@ final class Flags
         if (!$disableExposure && !$entry['recorded']) {
             return null;
         }
+        // The exposure carries the session, so a recording read in another session must reach the
+        // server. The session is not in the cache key: the outage fallback is shared across sessions.
+        if (!$disableExposure && $entry['session'] !== self::session($sessionId)) {
+            return null;
+        }
         if ($entry['started'] < $this->connectedAt || ($this->clock)() - $entry['at'] > self::FRESH_TTL) {
             return null;
         }
@@ -356,8 +361,13 @@ final class Flags
         return $entry['flag'];
     }
 
+    private static function session(?string $sessionId): ?string
+    {
+        return Validate::present($sessionId) ? trim($sessionId) : null;
+    }
+
     /** @param array<array-key, mixed> $flag */
-    private function remember(string $id, string $key, array $flag, float $started, bool $trusted, bool $recorded): void
+    private function remember(string $id, string $key, array $flag, float $started, bool $trusted, bool $recorded, ?string $sessionId): void
     {
         unset($this->cache[$id]);
         $this->cache[$id] = [
@@ -367,6 +377,7 @@ final class Flags
             'started' => $started,
             'trusted' => $trusted,
             'recorded' => $recorded,
+            'session' => self::session($sessionId),
         ];
         if (count($this->cache) > $this->cacheMax) {
             unset($this->cache[array_key_first($this->cache)]);
