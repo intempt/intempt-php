@@ -95,7 +95,8 @@ final class FlagStreamEndToEndTest extends TestCase
     /** Ro-bot flag-stream-cache-F11: the first answer used to be fetched before the stream opened. */
     public function testTheFirstReadWaitsForTheStreamSoTheSecondIsAnsweredFromTheCache(): void
     {
-        self::streaming()->expectStream();
+        // Held briefly: the server has three workers and a held stream keeps one busy after close().
+        self::streaming()->expectStream(holdMs: 500);
         self::streaming()->expectMany(3, 200, '{"key":"k","value":"blue","valueType":"string","variationId":1}');
         $flags = $this->flags();
         $ctx = new FlagContext(userId: 'u-1', sessionId: 'sess-A');
@@ -111,7 +112,8 @@ final class FlagStreamEndToEndTest extends TestCase
     public function testARefusedFirstConnectIsRetriedAtOnceAndTheFirstAnswerIsStillCached(): void
     {
         self::streaming()->expectStream(503);
-        self::streaming()->expectStream();
+        // Held briefly: the server has three workers and a held stream keeps one busy after close().
+        self::streaming()->expectStream(holdMs: 500);
         self::streaming()->expectMany(3, 200, '{"key":"k","value":"blue","valueType":"string","variationId":1}');
         $flags = $this->flags();
         $ctx = new FlagContext(userId: 'u-1', sessionId: 'sess-A');
