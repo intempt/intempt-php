@@ -27,7 +27,7 @@ final class Transport
     /** @param (\Closure(): int)|null $pid */
     public function __construct(
         private Config $config,
-        private readonly ApiKeyCredentials $credentials,
+        private readonly Credentials $credentials,
         ?\Closure $pid = null,
     ) {
         $this->pid = $pid ?? static fn (): int => (int) getmypid();

@@ -18,7 +18,7 @@ namespace Intempt;
  * credential out of a stack trace, a log line and a debugger dump, which is
  * where it actually leaks.
  */
-final class ApiKeyCredentials
+final class ApiKeyCredentials implements Credentials
 {
     /**
      * The encoded header, held outside the object.
