@@ -108,6 +108,22 @@ final class FlagStreamEndToEndTest extends TestCase
         self::assertCount(1, self::streaming()->streamRequests());
     }
 
+    public function testARefusedFirstConnectIsRetriedAtOnceAndTheFirstAnswerIsStillCached(): void
+    {
+        self::streaming()->expectStream(503);
+        self::streaming()->expectStream();
+        self::streaming()->expectMany(3, 200, '{"key":"k","value":"blue","valueType":"string","variationId":1}');
+        $flags = $this->flags();
+        $ctx = new FlagContext(userId: 'u-1', sessionId: 'sess-A');
+
+        $flags->stringVariation('k', $ctx, 'grey');
+        $flags->stringVariation('k', $ctx, 'grey');
+        $flags->close();
+
+        self::assertCount(1, self::streaming()->requests());
+        self::assertCount(2, self::streaming()->streamRequests());
+    }
+
     public function testOneStreamPerClientWithTheClientsCredentials(): void
     {
         self::streaming()->expectStream();
