@@ -731,4 +731,25 @@ final class BufferTest extends TestCase
         self::assertSame([['a', 'b'], ['after']], $sent);
         self::assertSame(0, $buffer->size());
     }
+
+    public function testAnUnreachedBatchInFlightAcrossDiscardIsNotKeptForTheNextFlush(): void
+    {
+        // Kept, it would ride the next flush after an optIn (Node closes this with #generation).
+        $sent = [];
+        $buffer = null;
+        $buffer = $this->buffer(
+            static function (array $events) use (&$buffer, &$sent): void {
+                $sent[] = array_column($events, 'name');
+                $buffer->discard();
+
+                throw new IntemptApiException('connection refused', unreached: true);
+            }
+        );
+        $buffer->enqueue(self::event('before-opt-out'));
+        $buffer->flush();
+
+        self::assertSame(0, $buffer->size());
+        $buffer->flush();
+        self::assertSame([['before-opt-out']], $sent);
+    }
 }

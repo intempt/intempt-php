@@ -41,6 +41,12 @@ final class Buffer
     /** Events at the head of the queue that a send is carrying right now; 0 when idle. */
     private int $inFlight = 0;
 
+    /**
+     * Bumped by discard(). A batch in flight across it is released when its send returns, whatever
+     * the outcome: kept, it would be sent by a flush after optIn() (as in Node).
+     */
+    private int $generation = 0;
+
     private readonly \Closure $pid;
     private int $owner;
 
@@ -170,6 +176,7 @@ final class Buffer
             $batch = array_slice($this->queue, 0, $this->batchSize);
             $send = $this->send;
             $this->inFlight = count($batch);
+            $generation = $this->generation;
             try {
                 $outcome = $this->delivery->deliver(
                     static fn () => $send($batch),
@@ -179,6 +186,12 @@ final class Buffer
                 );
             } finally {
                 $this->inFlight = 0;
+            }
+            if ($generation !== $this->generation) {
+                array_splice($this->queue, 0, count($batch));
+                $this->heldUntil = null;
+
+                continue;
             }
             if ($outcome === Delivery::KEPT) {
                 $this->heldUntil = ($this->clock)() + $this->options->flushMs / 1000;
@@ -206,6 +219,7 @@ final class Buffer
         if ($this->inFlight === 0) {
             $this->heldUntil = null;
         }
+        ++$this->generation;
 
         return count($dropped);
     }
