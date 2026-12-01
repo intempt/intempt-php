@@ -86,10 +86,26 @@ final class FlagStreamEndToEndTest extends TestCase
         $detail = $flags->variationDetail('k', $ctx, 'grey');
         $flags->close();
 
-        self::assertGreaterThanOrEqual(2, $asked);
+        self::assertSame(1, $asked);
         self::assertSame('grey', $detail->value);
         self::assertSame('killed', $detail->reason);
         self::assertCount(1, self::streaming()->requests());
+    }
+
+    /** Ro-bot flag-stream-cache-F11: the first answer used to be fetched before the stream opened. */
+    public function testTheFirstReadWaitsForTheStreamSoTheSecondIsAnsweredFromTheCache(): void
+    {
+        self::streaming()->expectStream();
+        self::streaming()->expectMany(3, 200, '{"key":"k","value":"blue","valueType":"string","variationId":1}');
+        $flags = $this->flags();
+        $ctx = new FlagContext(userId: 'u-1', sessionId: 'sess-A');
+
+        self::assertSame('blue', $flags->stringVariation('k', $ctx, 'grey'));
+        self::assertSame('blue', $flags->stringVariation('k', $ctx, 'grey'));
+        $flags->close();
+
+        self::assertCount(1, self::streaming()->requests());
+        self::assertCount(1, self::streaming()->streamRequests());
     }
 
     public function testOneStreamPerClientWithTheClientsCredentials(): void

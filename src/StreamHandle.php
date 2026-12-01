@@ -11,13 +11,16 @@ namespace Intempt;
 
 /**
  * One open `/flags/stream` connection. PHP has no background reader, so the connection only moves
- * when pump() is called: it reads what has arrived, fires the callbacks, and never waits.
+ * when pump() or awaitOpen() is called; pump() reads what has arrived and never waits.
  *
  * @internal
  */
 interface StreamHandle
 {
     public function pump(): void;
+
+    /** Pumps until the server has answered, the connection has ended, or $seconds have passed. */
+    public function awaitOpen(float $seconds): void;
 
     /** Final, and fires no close callback. */
     public function close(): void;

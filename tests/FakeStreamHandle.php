@@ -18,6 +18,10 @@ final class FakeStreamHandle implements StreamHandle
     public bool $closed = false;
     /** @var list<\Closure(): void> run one per pump, so a test can land an event mid-read */
     public array $script = [];
+    /** @var list<float> the bound of each awaitOpen() call */
+    public array $awaits = [];
+    /** Whether awaitOpen() sees the server answer within the bound. */
+    public bool $opensWhenAwaited = false;
 
     public function __construct(
         public readonly \Closure $onOpen,
@@ -38,6 +42,14 @@ final class FakeStreamHandle implements StreamHandle
     public function close(): void
     {
         $this->closed = true;
+    }
+
+    public function awaitOpen(float $seconds): void
+    {
+        $this->awaits[] = $seconds;
+        if ($this->opensWhenAwaited) {
+            $this->open();
+        }
     }
 
     public function open(): void

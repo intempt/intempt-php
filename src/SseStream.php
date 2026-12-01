@@ -25,6 +25,7 @@ final class SseStream implements StreamHandle
     private ?\CurlMultiHandle $multi;
     private ?\CurlHandle $easy;
     private bool $finished = false;
+    private bool $opened = false;
     private float $lastByteAt;
     private string $buffer = '';
     private string $event = '';
@@ -83,6 +84,21 @@ final class SseStream implements StreamHandle
         }
     }
 
+    public function awaitOpen(float $seconds): void
+    {
+        // Wall time, not the injected clock: this waits on a real socket, and a test clock that
+        // does not move would never let it end.
+        $deadline = microtime(true) + $seconds;
+        $this->pump();
+        while ($this->multi !== null && !$this->opened && ($left = $deadline - microtime(true)) > 0) {
+            // Returns at once while curl has no socket yet (name lookup), which would spin.
+            if (curl_multi_select($this->multi, $left) < 1) {
+                usleep(1_000);
+            }
+            $this->pump();
+        }
+    }
+
     public function close(): void
     {
         $this->finish(false);
@@ -101,6 +117,7 @@ final class SseStream implements StreamHandle
             // A length other than the one given aborts the transfer, so no body is ever read.
             return 0;
         }
+        $this->opened = true;
         ($this->onOpen)();
 
         return strlen($line);

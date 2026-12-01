@@ -89,6 +89,51 @@ final class FlagStreamTest extends BaseTestCase
         self::assertSame(2, $this->last()->pumps);
     }
 
+    public function testAwaitOpenWaitsOnAConnectionBeingOpenedOncePerConnection(): void
+    {
+        $stream = $this->stream();
+        $stream->start();
+        $stream->awaitOpen(0.5);
+        $stream->awaitOpen(0.5);
+        self::assertSame([0.5], $this->last()->awaits);
+
+        $this->last()->end();
+        $this->now += 1;
+        $stream->pump();
+        $stream->awaitOpen(0.25);
+
+        self::assertCount(2, $this->handles);
+        self::assertSame([0.25], $this->last()->awaits);
+    }
+
+    public function testAwaitOpenDoesNotWaitOnAnOpenConnectionNorDuringTheBackoff(): void
+    {
+        $stream = $this->stream();
+        $stream->awaitOpen(0.5);
+        self::assertSame([], $this->handles);
+
+        $stream->start();
+        $this->last()->open();
+        $stream->awaitOpen(0.5);
+        $this->last()->end();
+        $stream->awaitOpen(0.5);
+
+        self::assertCount(1, $this->handles);
+        self::assertSame([], $this->last()->awaits);
+    }
+
+    public function testAConnectionThatOpensWhileAwaitedIsConnectedWhenAwaitOpenReturns(): void
+    {
+        $stream = $this->stream();
+        $stream->start();
+        $this->last()->opensWhenAwaited = true;
+
+        $stream->awaitOpen(0.5);
+
+        self::assertTrue($stream->connected());
+        self::assertSame([true], $this->states);
+    }
+
     public function testRetriesAfterOneSecondDoublingToASixtySecondCeiling(): void
     {
         $stream = $this->stream();

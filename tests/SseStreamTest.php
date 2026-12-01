@@ -310,6 +310,47 @@ final class SseStreamTest extends BaseTestCase
         self::assertSame(0, $this->opens);
     }
 
+    public function testAwaitOpenBlocksUntilTheServerAnswers(): void
+    {
+        $handle = $this->open();
+        $this->accept($handle);
+        $this->send("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n");
+
+        $handle->awaitOpen(5.0);
+
+        self::assertSame(1, $this->opens);
+        $handle->close();
+    }
+
+    public function testAwaitOpenGivesUpAfterTheBoundWhenTheServerIsSilent(): void
+    {
+        $handle = $this->open();
+        $this->accept($handle);
+
+        $start = microtime(true);
+        $handle->awaitOpen(0.2);
+        $took = microtime(true) - $start;
+
+        self::assertGreaterThanOrEqual(0.19, $took);
+        self::assertLessThan(1.0, $took);
+        self::assertSame(0, $this->opens);
+        self::assertSame(0, $this->closes);
+        $handle->close();
+    }
+
+    public function testAwaitOpenReturnsAtOnceWhenTheServerRefuses(): void
+    {
+        $handle = $this->open();
+        $this->serve($handle, 503);
+
+        $start = microtime(true);
+        $handle->awaitOpen(5.0);
+
+        self::assertLessThan(1.0, microtime(true) - $start);
+        self::assertSame(0, $this->opens);
+        self::assertSame(1, $this->closes);
+    }
+
     public function testCloseEndsTheConnectionWithoutReportingIt(): void
     {
         $handle = $this->open();

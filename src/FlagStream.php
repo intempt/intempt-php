@@ -13,7 +13,8 @@ namespace Intempt;
  * The one `/flags/stream` connection per client (F15, contract C2): reconnects with a backoff of
  * 1 s doubling to 60 s, reset by a successful open. Node and Python run this on a timer; PHP has
  * none, so the backoff is a deadline that the next pump() checks, and the flag reads pump. A
- * worker that reads no flag does no stream work, and a read never waits on the stream.
+ * worker that reads no flag does no stream work. A read waits on the stream only through
+ * awaitOpen(): bounded, and once per connection.
  *
  * @internal
  */
@@ -26,6 +27,8 @@ final class FlagStream
     private ?StreamHandle $handle = null;
     /** Bumped per connection, so callbacks from an ended one are ignored. */
     private int $generation = 0;
+    /** The connection awaitOpen() has already waited on. */
+    private int $awaited = 0;
     private ?float $retryAt = null;
     private float $delay = self::BACKOFF_START;
     private bool $connected = false;
@@ -62,6 +65,20 @@ final class FlagStream
             return;
         }
         $this->connect();
+    }
+
+    /**
+     * An answer fetched before the stream is open can never be served as fresh, so without this the
+     * first read of every connection is asked again (Ro-bot flag-stream-cache-F11). Once per
+     * connection, so a stream that never answers slows one read, not every read until it is dropped.
+     */
+    public function awaitOpen(float $seconds): void
+    {
+        if ($this->connected || $this->awaited === $this->generation) {
+            return;
+        }
+        $this->awaited = $this->generation;
+        $this->handle?->awaitOpen($seconds);
     }
 
     public function pump(): void

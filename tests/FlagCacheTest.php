@@ -25,6 +25,7 @@ final class FlagCacheTest extends TestCase
     private Transport $transport;
     /** @var list<FakeStreamHandle> */
     private array $handles = [];
+    private bool $opensWhenAwaited = false;
 
     /** @param array<string, mixed> $options */
     private function flags(array $options = [], int $cacheMax = Flags::CACHE_MAX): Flags
@@ -47,7 +48,10 @@ final class FlagCacheTest extends TestCase
             fn (): Config => $this->config,
             fn (): float => $this->now,
             function (\Closure $onOpen, \Closure $onMessage, \Closure $onClose): FakeStreamHandle {
-                return $this->handles[] = new FakeStreamHandle($onOpen, $onMessage, $onClose);
+                $handle = new FakeStreamHandle($onOpen, $onMessage, $onClose);
+                $handle->opensWhenAwaited = $this->opensWhenAwaited;
+
+                return $this->handles[] = $handle;
             },
             $cacheMax,
         );
@@ -133,6 +137,47 @@ final class FlagCacheTest extends TestCase
 
         self::assertCount(1, $this->handles);
         self::assertSame(2, $this->stream()->pumps);
+    }
+
+    public function testTheFirstReadWaitsForTheStreamBeingOpenedSoItsAnswerIsCached(): void
+    {
+        $this->opensWhenAwaited = true;
+        $flags = $this->flags();
+        self::serve('blue');
+
+        self::assertSame('blue', $flags->value('k', self::ctx(), 'grey', false));
+        self::assertSame('blue', $flags->value('k', self::ctx(), 'grey', false));
+
+        self::assertSame(1, self::asked());
+        self::assertSame([Flags::CONNECT_WAIT], $this->stream()->awaits);
+    }
+
+    public function testTheWaitForTheStreamIsBoundedByAShorterFlagTimeout(): void
+    {
+        $flags = $this->flags(['flagTimeout' => 0.25]);
+        self::serve('blue');
+
+        $flags->value('k', self::ctx(), 'grey', false);
+
+        self::assertSame([0.25], $this->stream()->awaits);
+    }
+
+    public function testAStreamNotOpenWithinTheBoundLeavesTheFirstAnswerUntrustedAndIsNotWaitedOnAgain(): void
+    {
+        $flags = $this->flags();
+        self::serve('blue');
+        self::serve('blue');
+
+        $flags->value('k', self::ctx(), 'grey', false);
+        $flags->value('k', self::ctx(), 'grey', false);
+        self::assertSame(2, self::asked());
+        $this->stream()->open();
+        self::serve('blue');
+        $flags->value('k', self::ctx(), 'grey', false);
+        $flags->value('k', self::ctx(), 'grey', false);
+
+        self::assertSame(3, self::asked());
+        self::assertSame([Flags::CONNECT_WAIT], $this->stream()->awaits);
     }
 
     public function testACallerMistakeNeitherStartsTheStreamNorAsks(): void
