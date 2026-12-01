@@ -85,9 +85,10 @@ check asks the server. When a read fails (timeout, network, 5xx, 429, unreadable
 the last answer for that key and person is served for up to 24 h with `reason: 'cached'`.
 At most 10,000 entries per client. PHP has no background thread, so the stream moves
 only when a flag read runs: each read first applies the events already received, then
-reconnects if a backoff (1 s doubling to 60 s) is due. The first read of each new
-connection waits for it to open (at most 1 s, or `flagTimeout` if shorter), so its answer
-can be served from memory; a stream silent for 45 s is dropped. The `flagStream` option (fixed at construction) turns it on or off; it defaults
+reconnects if a backoff (1 s doubling to 60 s) is due. A client's first read waits for
+the stream to open, so its answer can be served from memory: 0.5 s, then one immediate
+retry for another 0.5 s, never longer than `flagTimeout` in all; a stream silent for 45 s
+is dropped. The `flagStream` option (fixed at construction) turns it on or off; it defaults
 to on for the CLI SAPI (workers, queue consumers, RoadRunner, Swoole, ReactPHP) and off
 under PHP-FPM, CGI and mod_php, where a client ends with its request and every check
 asks the server. FrankenPHP worker mode is long-lived: pass `'flagStream' => true`.

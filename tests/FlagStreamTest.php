@@ -25,12 +25,26 @@ final class FlagStreamTest extends BaseTestCase
     private array $changes = [];
     /** @var list<bool> */
     private array $states = [];
+    /** @var (\Closure(FakeStreamHandle): void)|null applied to the next handle opened, then cleared */
+    private ?\Closure $onNextOpen = null;
+    private int $throwOnOpen = 0;
 
     private function stream(): FlagStream
     {
         return new FlagStream(
             function (\Closure $onOpen, \Closure $onMessage, \Closure $onClose): FakeStreamHandle {
-                return $this->handles[] = new FakeStreamHandle($onOpen, $onMessage, $onClose);
+                if ($this->throwOnOpen > 0) {
+                    --$this->throwOnOpen;
+
+                    throw new \RuntimeException('cannot open');
+                }
+                $handle = new FakeStreamHandle($onOpen, $onMessage, $onClose);
+                if ($this->onNextOpen !== null) {
+                    ($this->onNextOpen)($handle);
+                    $this->onNextOpen = null;
+                }
+
+                return $this->handles[] = $handle;
             },
             function (array $keys): void {
                 $this->changes[] = $keys;
@@ -41,6 +55,12 @@ final class FlagStreamTest extends BaseTestCase
             fn (): float => $this->now,
             fn (): int => $this->pid,
         );
+    }
+
+    /** A wait that sees no answer: the whole window passes. */
+    private function timesOut(FakeStreamHandle $handle, float $seconds): void
+    {
+        $this->now += $seconds;
     }
 
     private function last(): FakeStreamHandle
@@ -89,49 +109,165 @@ final class FlagStreamTest extends BaseTestCase
         self::assertSame(2, $this->last()->pumps);
     }
 
-    public function testAwaitOpenWaitsOnAConnectionBeingOpenedOncePerConnection(): void
-    {
-        $stream = $this->stream();
-        $stream->start();
-        $stream->awaitOpen(0.5);
-        $stream->awaitOpen(0.5);
-        self::assertSame([0.5], $this->last()->awaits);
-
-        $this->last()->end();
-        $this->now += 1;
-        $stream->pump();
-        $stream->awaitOpen(0.25);
-
-        self::assertCount(2, $this->handles);
-        self::assertSame([0.25], $this->last()->awaits);
-    }
-
-    public function testAwaitOpenDoesNotWaitOnAnOpenConnectionNorDuringTheBackoff(): void
-    {
-        $stream = $this->stream();
-        $stream->awaitOpen(0.5);
-        self::assertSame([], $this->handles);
-
-        $stream->start();
-        $this->last()->open();
-        $stream->awaitOpen(0.5);
-        $this->last()->end();
-        $stream->awaitOpen(0.5);
-
-        self::assertCount(1, $this->handles);
-        self::assertSame([], $this->last()->awaits);
-    }
-
-    public function testAConnectionThatOpensWhileAwaitedIsConnectedWhenAwaitOpenReturns(): void
+    public function testTheFirstAttemptOpeningWithinItsWindowNeedsNoRetry(): void
     {
         $stream = $this->stream();
         $stream->start();
         $this->last()->opensWhenAwaited = true;
 
-        $stream->awaitOpen(0.5);
+        $stream->awaitOpen(2.0);
 
         self::assertTrue($stream->connected());
+        self::assertCount(1, $this->handles);
+        self::assertSame([FlagStream::CONNECT_WAIT], $this->last()->awaits);
         self::assertSame([true], $this->states);
+    }
+
+    public function testAFirstAttemptNotOpenAfterItsWindowIsAbandonedForOneImmediateRetryThatIsAwaited(): void
+    {
+        $stream = $this->stream();
+        $stream->start();
+        $first = $this->last();
+        $first->onAwait = $this->timesOut(...);
+        $this->onNextOpen = static function (FakeStreamHandle $retry): void {
+            $retry->opensWhenAwaited = true;
+        };
+
+        $stream->awaitOpen(2.0);
+
+        self::assertTrue($first->closed, 'the first attempt is abandoned');
+        self::assertCount(2, $this->handles);
+        self::assertSame([FlagStream::CONNECT_WAIT], $this->last()->awaits);
+        self::assertTrue($stream->connected());
+        $first->open();
+        self::assertSame([true], $this->states, 'the abandoned attempt can no longer report');
+    }
+
+    public function testARefusedFirstAttemptIsRetriedAtOnceWithoutBackoff(): void
+    {
+        $stream = $this->stream();
+        $stream->start();
+        $this->last()->onAwait = static fn (FakeStreamHandle $handle): mixed => $handle->end();
+        $this->onNextOpen = static function (FakeStreamHandle $retry): void {
+            $retry->opensWhenAwaited = true;
+        };
+
+        $stream->awaitOpen(2.0);
+
+        self::assertCount(2, $this->handles);
+        self::assertTrue($stream->connected());
+    }
+
+    public function testAnOpenerThatThrowsOnTheFirstAttemptIsRetriedAtOnce(): void
+    {
+        $this->throwOnOpen = 1;
+        $stream = $this->stream();
+        $stream->start();
+        self::assertSame([], $this->handles);
+
+        $stream->awaitOpen(2.0);
+
+        self::assertCount(1, $this->handles);
+        self::assertSame([FlagStream::CONNECT_WAIT], $this->last()->awaits);
+    }
+
+    public function testARetryThatTimesOutIsAbandonedAndTheStreamFallsBackToItsOneSecondBackoff(): void
+    {
+        $stream = $this->stream();
+        $stream->start();
+        $this->last()->onAwait = $this->timesOut(...);
+        $this->onNextOpen = function (FakeStreamHandle $retry): void {
+            $retry->onAwait = $this->timesOut(...);
+        };
+
+        $stream->awaitOpen(2.0);
+
+        self::assertCount(2, $this->handles);
+        self::assertTrue($this->last()->closed, 'the retry is abandoned');
+        self::assertFalse($stream->connected());
+        $this->now += 0.999;
+        $stream->pump();
+        self::assertCount(2, $this->handles);
+        $this->now += 0.001;
+        $stream->pump();
+        self::assertCount(3, $this->handles);
+        self::assertSame(2.0, $this->retryDelay($stream));
+    }
+
+    public function testARefusedRetryFallsBackToTheOneSecondBackoff(): void
+    {
+        $stream = $this->stream();
+        $stream->start();
+        $this->last()->onAwait = static fn (FakeStreamHandle $handle): mixed => $handle->end();
+        $this->onNextOpen = static function (FakeStreamHandle $retry): void {
+            $retry->onAwait = static fn (FakeStreamHandle $handle): mixed => $handle->end();
+        };
+
+        $stream->awaitOpen(2.0);
+
+        self::assertCount(2, $this->handles);
+        self::assertFalse($stream->connected());
+        $this->now += 0.999;
+        $stream->pump();
+        self::assertCount(2, $this->handles);
+        $this->now += 0.001;
+        $stream->pump();
+        self::assertCount(3, $this->handles);
+    }
+
+    public function testTheRetryWindowIsWhatIsLeftOfTheBudget(): void
+    {
+        $stream = $this->stream();
+        $stream->start();
+        $this->last()->onAwait = $this->timesOut(...);
+
+        $stream->awaitOpen(0.7);
+
+        self::assertCount(2, $this->handles);
+        self::assertEqualsWithDelta(0.2, $this->last()->awaits[0], 1e-9);
+    }
+
+    public function testABudgetSpentOnTheFirstAttemptLeavesItInFlightWithNoRetry(): void
+    {
+        $stream = $this->stream();
+        $stream->start();
+        $this->last()->onAwait = $this->timesOut(...);
+
+        $stream->awaitOpen(0.4);
+
+        self::assertCount(1, $this->handles);
+        self::assertSame([0.4], $this->last()->awaits);
+        self::assertFalse($this->last()->closed);
+        $this->last()->open();
+        self::assertTrue($stream->connected());
+    }
+
+    public function testOnlyTheFirstAwaitOfAClientWaitsAndLaterReconnectsAreNeverWaitedFor(): void
+    {
+        $stream = $this->stream();
+        $stream->start();
+        $this->last()->opensWhenAwaited = true;
+        $stream->awaitOpen(2.0);
+        $this->last()->end();
+        $this->now += 1;
+        $stream->pump();
+        $stream->awaitOpen(2.0);
+        $stream->awaitOpen(2.0);
+
+        self::assertCount(2, $this->handles);
+        self::assertSame([], $this->last()->awaits);
+    }
+
+    public function testAwaitOpenAfterCloseDoesNothing(): void
+    {
+        $stream = $this->stream();
+        $stream->start();
+        $stream->close();
+
+        $stream->awaitOpen(2.0);
+
+        self::assertCount(1, $this->handles);
+        self::assertSame([], $this->last()->awaits);
     }
 
     public function testRetriesAfterOneSecondDoublingToASixtySecondCeiling(): void

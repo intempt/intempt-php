@@ -22,6 +22,8 @@ final class FakeStreamHandle implements StreamHandle
     public array $awaits = [];
     /** Whether awaitOpen() sees the server answer within the bound. */
     public bool $opensWhenAwaited = false;
+    /** @var (\Closure(self, float): void)|null run inside awaitOpen(), to play the server during the wait */
+    public ?\Closure $onAwait = null;
 
     public function __construct(
         public readonly \Closure $onOpen,
@@ -47,6 +49,9 @@ final class FakeStreamHandle implements StreamHandle
     public function awaitOpen(float $seconds): void
     {
         $this->awaits[] = $seconds;
+        if ($this->onAwait !== null) {
+            ($this->onAwait)($this, $seconds);
+        }
         if ($this->opensWhenAwaited) {
             $this->open();
         }

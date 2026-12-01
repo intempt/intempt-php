@@ -13,8 +13,8 @@ namespace Intempt;
  * The one `/flags/stream` connection per client (F15, contract C2): reconnects with a backoff of
  * 1 s doubling to 60 s, reset by a successful open. Node and Python run this on a timer; PHP has
  * none, so the backoff is a deadline that the next pump() checks, and the flag reads pump. A
- * worker that reads no flag does no stream work. A read waits on the stream only through
- * awaitOpen(): bounded, and once per connection.
+ * worker that reads no flag does no stream work. Only a client's first read waits on the stream,
+ * through awaitOpen(), bounded.
  *
  * @internal
  */
@@ -23,12 +23,13 @@ final class FlagStream
     public const BACKOFF_START = 1.0;
     public const BACKOFF_MAX = 60.0;
     public const EVENT = 'flags_changed';
+    /** Seconds each of the first read's (at most two) connection attempts is waited for. */
+    public const CONNECT_WAIT = 0.5;
 
     private ?StreamHandle $handle = null;
     /** Bumped per connection, so callbacks from an ended one are ignored. */
     private int $generation = 0;
-    /** The connection awaitOpen() has already waited on. */
-    private int $awaited = 0;
+    private bool $awaited = false;
     private ?float $retryAt = null;
     private float $delay = self::BACKOFF_START;
     private bool $connected = false;
@@ -68,17 +69,35 @@ final class FlagStream
     }
 
     /**
-     * An answer fetched before the stream is open can never be served as fresh, so without this the
-     * first read of every connection is asked again (Ro-bot flag-stream-cache-F11). Once per
-     * connection, so a stream that never answers slows one read, not every read until it is dropped.
+     * The first read of a client waits here for the first connection, because an answer fetched
+     * before the stream is open is never served as fresh (Ro-bot flag-stream-cache-F11). Ruled by
+     * Beso 2026-12-01, the same in Java and Node: an attempt not open within CONNECT_WAIT, or
+     * refused, is abandoned for one immediate retry, awaited the same way; a retry that fails too
+     * falls back to the normal backoff. The wait never exceeds $budget, once per client; later
+     * reconnects are never waited for.
      */
-    public function awaitOpen(float $seconds): void
+    public function awaitOpen(float $budget): void
     {
-        if ($this->connected || $this->awaited === $this->generation) {
+        $this->adoptAfterFork();
+        if ($this->awaited || $this->closed) {
             return;
         }
-        $this->awaited = $this->generation;
-        $this->handle?->awaitOpen($seconds);
+        $this->awaited = true;
+        $deadline = ($this->clock)() + $budget;
+        $this->handle?->awaitOpen(min(self::CONNECT_WAIT, $budget));
+        $left = $deadline - ($this->clock)();
+        if ($this->connected || $left <= 0) {
+            return;
+        }
+        $this->abandon();
+        $this->retryAt = null;
+        $this->delay = self::BACKOFF_START;
+        $this->connect();
+        $this->handle?->awaitOpen(min(self::CONNECT_WAIT, $left));
+        if (!$this->connected && $this->handle !== null) {
+            $this->abandon();
+            $this->ended();
+        }
     }
 
     public function pump(): void
@@ -177,6 +196,15 @@ final class FlagStream
         if ($generation === $this->generation) {
             $this->handle = $handle;
         }
+    }
+
+    /** Drops the attempt in flight without counting it as a failure: no backoff is scheduled. */
+    private function abandon(): void
+    {
+        $handle = $this->handle;
+        $this->handle = null;
+        ++$this->generation;
+        $handle?->close();
     }
 
     private function ended(): void

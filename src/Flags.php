@@ -33,8 +33,6 @@ final class Flags
     public const CACHE_TTL = 86_400.0;
     public const FRESH_TTL = 60.0;
     public const CACHE_MAX = 10_000;
-    /** Seconds the first read of a connection waits for it to open; never more than flagTimeout. */
-    public const CONNECT_WAIT = 1.0;
 
     /**
      * Failures the service may recover from. Not a 400/404 (the request or the flag is wrong, and a
@@ -264,7 +262,7 @@ final class Flags
         // Pumped before the cache is read, so an event already on the socket drops its key first.
         $this->stream?->start();
         $this->stream?->pump();
-        $this->stream?->awaitOpen(min(self::CONNECT_WAIT, ($this->config)()->flagTimeout));
+        $this->stream?->awaitOpen(($this->config)()->flagTimeout);
         $id = $this->cacheKey($key, $context);
         $fresh = $this->fresh($id, $disableExposure, $context->sessionId);
         if ($fresh !== null) {

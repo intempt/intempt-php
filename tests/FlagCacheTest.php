@@ -16,6 +16,7 @@ namespace Intempt\Tests;
 use Intempt\Config;
 use Intempt\FlagContext;
 use Intempt\Flags;
+use Intempt\FlagStream;
 use Intempt\Transport;
 
 final class FlagCacheTest extends TestCase
@@ -26,6 +27,8 @@ final class FlagCacheTest extends TestCase
     /** @var list<FakeStreamHandle> */
     private array $handles = [];
     private bool $opensWhenAwaited = false;
+    /** @var (\Closure(FakeStreamHandle, float): void)|null */
+    private ?\Closure $onAwait = null;
 
     /** @param array<string, mixed> $options */
     private function flags(array $options = [], int $cacheMax = Flags::CACHE_MAX): Flags
@@ -50,6 +53,7 @@ final class FlagCacheTest extends TestCase
             function (\Closure $onOpen, \Closure $onMessage, \Closure $onClose): FakeStreamHandle {
                 $handle = new FakeStreamHandle($onOpen, $onMessage, $onClose);
                 $handle->opensWhenAwaited = $this->opensWhenAwaited;
+                $handle->onAwait = $this->onAwait;
 
                 return $this->handles[] = $handle;
             },
@@ -90,17 +94,16 @@ final class FlagCacheTest extends TestCase
         return count(self::server()->requests());
     }
 
-    /** The first read starts the stream and is not trusted; the second, made while connected, is. */
+    /** The first read waits for the stream, which opens, so its answer is cached for the second. */
     private function prime(Flags $flags, string $key = 'k', ?FlagContext $ctx = null): void
     {
         $ctx ??= self::ctx();
-        self::serve('blue', $key);
+        $this->opensWhenAwaited = true;
         self::serve('blue', $key);
         $before = self::asked();
         self::assertSame('blue', $flags->value($key, $ctx, 'grey', false));
-        $this->stream()->open();
         self::assertSame('blue', $flags->value($key, $ctx, 'grey', false));
-        self::assertSame($before + 2, self::asked());
+        self::assertSame($before + 1, self::asked());
     }
 
     // -- the stream gates the 60 s cache ---------------------------------------
@@ -123,12 +126,13 @@ final class FlagCacheTest extends TestCase
         self::assertSame('blue', $detail->value);
         self::assertSame('targeted', $detail->reason);
         self::assertSame(1, $detail->variationId);
-        self::assertSame(2, self::asked());
+        self::assertSame(1, self::asked());
         self::assertCount(1, $this->handles);
     }
 
     public function testTheFirstReadStartsTheStreamAndPumpsItBeforeAndAfterAsking(): void
     {
+        $this->opensWhenAwaited = true;
         $flags = $this->flags();
         self::assertSame([], $this->handles);
         self::serve('blue');
@@ -149,35 +153,43 @@ final class FlagCacheTest extends TestCase
         self::assertSame('blue', $flags->value('k', self::ctx(), 'grey', false));
 
         self::assertSame(1, self::asked());
-        self::assertSame([Flags::CONNECT_WAIT], $this->stream()->awaits);
+        self::assertSame([FlagStream::CONNECT_WAIT], $this->stream()->awaits);
     }
 
     public function testTheWaitForTheStreamIsBoundedByAShorterFlagTimeout(): void
     {
+        $this->onAwait = function (FakeStreamHandle $handle, float $seconds): void {
+            $this->now += $seconds;
+        };
         $flags = $this->flags(['flagTimeout' => 0.25]);
         self::serve('blue');
 
         $flags->value('k', self::ctx(), 'grey', false);
 
+        self::assertCount(1, $this->handles);
         self::assertSame([0.25], $this->stream()->awaits);
     }
 
-    public function testAStreamNotOpenWithinTheBoundLeavesTheFirstAnswerUntrustedAndIsNotWaitedOnAgain(): void
+    public function testAStreamThatNeverOpensIsRetriedOnceThenTheReadAsksUntrustedAndLaterReadsDoNotWait(): void
     {
         $flags = $this->flags();
         self::serve('blue');
         self::serve('blue');
+        self::serve('blue');
 
         $flags->value('k', self::ctx(), 'grey', false);
+        self::assertCount(2, $this->handles);
+        self::assertTrue($this->handles[0]->closed);
+        self::assertTrue($this->handles[1]->closed);
         $flags->value('k', self::ctx(), 'grey', false);
-        self::assertSame(2, self::asked());
-        $this->stream()->open();
-        self::serve('blue');
-        $flags->value('k', self::ctx(), 'grey', false);
+        $this->now += 1;
         $flags->value('k', self::ctx(), 'grey', false);
 
         self::assertSame(3, self::asked());
-        self::assertSame([Flags::CONNECT_WAIT], $this->stream()->awaits);
+        self::assertCount(3, $this->handles, 'the reconnect after the 1 s backoff');
+        self::assertSame([FlagStream::CONNECT_WAIT], $this->handles[0]->awaits);
+        self::assertSame([FlagStream::CONNECT_WAIT], $this->handles[1]->awaits);
+        self::assertSame([], $this->handles[2]->awaits);
     }
 
     public function testACallerMistakeNeitherStartsTheStreamNorAsks(): void
@@ -201,7 +213,7 @@ final class FlagCacheTest extends TestCase
 
         self::assertSame('grey', $detail->value);
         self::assertSame('killed', $detail->reason);
-        self::assertSame(3, self::asked());
+        self::assertSame(2, self::asked());
     }
 
     public function testAnEventBufferedOnTheSocketIsAppliedBeforeTheCacheIsRead(): void
@@ -213,7 +225,7 @@ final class FlagCacheTest extends TestCase
         self::serve('green');
 
         self::assertSame('green', $flags->value('k', self::ctx(), 'grey', false));
-        self::assertSame(3, self::asked());
+        self::assertSame(2, self::asked());
     }
 
     public function testAnEventForAnotherKeyKeepsTheEntryAndAnEmptyListDropsEveryEntry(): void
@@ -223,12 +235,12 @@ final class FlagCacheTest extends TestCase
 
         $this->stream()->event('flags_changed', '{"keys":["other"]}');
         $flags->value('k', self::ctx(), 'grey', false);
-        self::assertSame(2, self::asked());
+        self::assertSame(1, self::asked());
 
         self::serve('green');
         $this->stream()->event('flags_changed', '{"keys":[]}');
         self::assertSame('green', $flags->value('k', self::ctx(), 'grey', false));
-        self::assertSame(3, self::asked());
+        self::assertSame(2, self::asked());
     }
 
     public function testAMalformedEventDropsEveryEntry(): void
@@ -257,7 +269,7 @@ final class FlagCacheTest extends TestCase
 
         self::assertSame('stale', $flags->value('k', self::ctx(), 'grey', false));
         self::assertSame('fresh', $flags->value('k', self::ctx(), 'grey', false));
-        self::assertSame(4, self::asked());
+        self::assertSame(3, self::asked());
     }
 
     public function testADropOfAnotherKeyWhileInFlightKeepsTheAnswerTrusted(): void
@@ -275,7 +287,7 @@ final class FlagCacheTest extends TestCase
         $flags->value('k', self::ctx(), 'grey', false);
         $flags->value('k', self::ctx(), 'grey', false);
 
-        self::assertSame(3, self::asked());
+        self::assertSame(2, self::asked());
     }
 
     public function testAnAnswerFromBeforeTheCurrentConnectionIsNotFresh(): void
@@ -291,7 +303,7 @@ final class FlagCacheTest extends TestCase
         self::serve('green');
 
         self::assertSame('green', $flags->value('k', self::ctx(), 'grey', false));
-        self::assertSame(4, self::asked());
+        self::assertSame(3, self::asked());
     }
 
     public function testAnAnswerIsFreshForSixtySecondsAndNoLonger(): void
@@ -301,12 +313,12 @@ final class FlagCacheTest extends TestCase
 
         $this->now += 60;
         $flags->value('k', self::ctx(), 'grey', false);
-        self::assertSame(2, self::asked());
+        self::assertSame(1, self::asked());
 
         $this->now += 0.001;
         self::serve('green');
         self::assertSame('green', $flags->value('k', self::ctx(), 'grey', false));
-        self::assertSame(3, self::asked());
+        self::assertSame(2, self::asked());
     }
 
     public function testOnceTheStreamIsGoneEveryReadAsksAndTheCacheServesOnlyAFailure(): void
@@ -324,20 +336,26 @@ final class FlagCacheTest extends TestCase
         self::assertSame('cached', $detail->reason);
         self::assertNull($detail->errorCode);
         self::assertSame(1, $detail->variationId);
-        self::assertSame(4, self::asked());
+        self::assertSame(3, self::asked());
     }
 
-    public function testAnAnswerMadeWhileDisconnectedServesAsFallbackButIsNeverFresh(): void
+    /** The F11 race itself, still reachable when flagTimeout leaves no time to wait it out. */
+    public function testAnAnswerFetchedBeforeTheStreamOpenedIsNeverFresh(): void
     {
-        $flags = $this->flags();
+        $this->onAwait = function (FakeStreamHandle $handle, float $seconds): void {
+            $this->now += $seconds;
+            $handle->script = [$handle->open(...)];
+        };
+        $flags = $this->flags(['flagTimeout' => FlagStream::CONNECT_WAIT]);
         self::serve('blue');
         self::serve('blue');
-        $flags->value('k', self::ctx(), 'grey', false);
-        $this->stream()->open();
 
         $flags->value('k', self::ctx(), 'grey', false);
+        self::assertCount(1, $this->handles, 'the wait spent the whole budget, so there is no retry');
+        $flags->value('k', self::ctx(), 'grey', false);
+        $flags->value('k', self::ctx(), 'grey', false);
 
-        self::assertSame(2, self::asked());
+        self::assertSame(2, self::asked(), 'the second answer, made while connected, is the one cached');
     }
 
     public function testCloseEndsTheStreamAndLaterReadsAskTheServer(): void
@@ -351,7 +369,7 @@ final class FlagCacheTest extends TestCase
 
         self::assertTrue($this->stream()->closed);
         self::assertCount(1, $this->handles);
-        self::assertSame(3, self::asked());
+        self::assertSame(2, self::asked());
     }
 
     public function testWithTheStreamOffNoStreamOpensAndEveryReadAsks(): void

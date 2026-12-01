@@ -74,16 +74,17 @@
 
 ### Fixed
 
-- **The first flag read of a stream connection is cached.** The stream opened
-  during the first read and was connected only after that read's
-  `/flags/evaluate` answered, and an answer fetched before the stream was open is
-  never served as fresh, so the second read asked the server again (Ro-bot
-  flag-stream-cache-F11: 3 evaluates where 2 were expected). A read that finds the
-  stream connection still being opened now waits for it to open before asking, at
-  most 1 s or `flagTimeout` if that is shorter, and only once per connection. When
-  the stream does not open in time the read asks as before and its answer is not
-  served as fresh. A read can therefore take up to that bound longer the first time
-  in a process and after each reconnect.
+- **The first flag read of a client is cached.** The stream opened during the
+  first read and was connected only after that read's `/flags/evaluate` answered,
+  and an answer fetched before the stream was open is never served as fresh, so
+  the second read asked the server again (Ro-bot flag-stream-cache-F11: 3
+  evaluates where 2 were expected). The first read now waits for the stream's
+  first connection before asking. A connection not open within 0.5 s, or refused,
+  is dropped for one immediate retry, waited for up to another 0.5 s; if that
+  fails too, the read asks as before (its answer is not served as fresh) and the
+  stream reconnects with its normal backoff. The whole wait never exceeds
+  `flagTimeout`, happens once per client, and later reconnects are never waited
+  for. The same in the Node and Java SDKs.
 - **A process forked with `pcntl_fork` no longer sends what it inherited.** The
   child got the parent's queued flag exposures and buffered events, and sent them
   from `flush()`, `close()` or its inherited shutdown hook while the parent sent
