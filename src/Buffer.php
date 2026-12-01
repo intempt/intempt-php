@@ -193,6 +193,24 @@ final class Buffer
     }
 
     /**
+     * Drop every queued event without sending or reporting it, and return how many were dropped.
+     *
+     * A batch being sent right now stays: flush() splices it off by count when the send returns,
+     * so removing it here would make that splice take events enqueued after this call. The send
+     * callback's own opt-out gate drops it instead.
+     */
+    public function discard(): int
+    {
+        $this->adoptAfterFork();
+        $dropped = array_splice($this->queue, $this->inFlight);
+        if ($this->inFlight === 0) {
+            $this->heldUntil = null;
+        }
+
+        return count($dropped);
+    }
+
+    /**
      * A forked child inherits the queue and the flushOnExit hook, and the parent still sends the
      * queue: sent from the child too, every event would arrive twice. The child drops it without
      * reporting it dropped, since onDeliveryFailure would then name events that were delivered.

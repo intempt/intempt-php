@@ -289,6 +289,8 @@ final class Intempt
      *
      * Present so the cross-SDK surface is the same everywhere. Evaluation here is remote; the F15
      * cache only remembers answers the server gave, so there is nothing to load or wait for.
+     *
+     * @deprecated Nothing to wait for; removed in the next major (Beso, 2026-12-01), in every SDK.
      */
     public function waitForInitialization(?int $timeoutMs = null): void
     {
@@ -337,10 +339,21 @@ final class Intempt
      *
      * recommend() is unaffected — it sends an identifier the caller already
      * holds and returns a decision rather than storing anything.
+     *
+     * Already-buffered events are discarded at once (SDK-API-CONTRACT optOut, Beso 2026-12-01),
+     * so an optIn before the next flush does not send them. The send-time gate stays as the
+     * backstop for a batch already in flight.
      */
     public function optOut(): void
     {
         $this->optedIn = false;
+        $discarded = $this->buffer?->discard() ?? 0;
+        if ($discarded > 0) {
+            $this->config->logger()->warning(sprintf(
+                '[intempt] opted out; discarding %d buffered event(s) rather than sending',
+                $discarded
+            ));
+        }
     }
 
     public function isOptedIn(): bool
