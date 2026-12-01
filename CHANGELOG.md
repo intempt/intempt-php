@@ -4,6 +4,9 @@
 
 ### Changed — breaking
 
+- **`optOut()` discards the buffered events at once** (SDK-API-CONTRACT optOut). Before, they were
+  dropped only at send, so an `optIn()` before the next flush still sent events captured before the
+  `optOut()`. A batch already being sent is dropped by the send-time gate.
 - **Flags read the flag routes; `variation()` no longer reads experiments or
   personalizations** (D20, F32). `variation()`, `variationDetail()` and the typed
   calls read `POST …/flags/evaluate`, which records the exposure; with
@@ -37,6 +40,10 @@
   `IntemptConfigException`. A closed client still throws.
 - **Flag reads time out after `flagTimeout`** (seconds, default 2), not `timeout`
   (S11 #3).
+
+### Deprecated
+
+- **`waitForInitialization()`** does nothing (there is nothing to load); removed in the next major.
 
 ### Added
 
