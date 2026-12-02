@@ -67,7 +67,7 @@ final class FlagErrorTest extends TestCase
     public function testATimeoutIsReportedAsTimeout(): void
     {
         self::server()->expect(200, '{}', [], delayMs: 900);
-        $this->flagClient(['timeout' => 0.15])->variation('k', $this->context(), false);
+        $this->flagClient(['flagTimeout' => 0.15])->variation('k', $this->context(), false);
 
         self::assertSame('timeout', $this->errors[0]->kind);
         self::assertNull($this->errors[0]->status);
@@ -90,16 +90,16 @@ final class FlagErrorTest extends TestCase
     }
 
     /** @return array<string, array{0: string}> */
-    public static function choicesThatAreNotAList(): array
+    public static function answersThatAreNotAFlag(): array
     {
         return [
-            'a string' => ['{"choices":"x"}'],
-            'an object' => ['{"choices":{"a":1}}'],
+            'a JSON list' => ['[{"key":"k","value":"v"}]'],
+            'a JSON string' => ['"v"'],
         ];
     }
 
-    #[\PHPUnit\Framework\Attributes\DataProvider('choicesThatAreNotAList')]
-    public function testChoicesThatAreNotAListAreReportedAsParse(string $body): void
+    #[\PHPUnit\Framework\Attributes\DataProvider('answersThatAreNotAFlag')]
+    public function testAnEvaluateAnswerThatIsNotAnObjectIsReportedAsParse(string $body): void
     {
         self::server()->expect(200, $body);
         $detail = $this->flagClient()->variationDetail('k', $this->context(), 'd');
@@ -113,17 +113,29 @@ final class FlagErrorTest extends TestCase
         self::assertTrue($this->logger->has('warning', 'flag evaluation failed'));
     }
 
-    public function testAllFlagsReportsChoicesThatAreNotAListWithANullKey(): void
+    /** @return array<string, array{0: string}> */
+    public static function flagsThatAreNotAList(): array
     {
-        self::server()->expect(200, '{"choices":"x"}');
-        self::assertSame([], $this->flagClient()->allFlags($this->context()));
+        return [
+            'a string' => ['{"flags":"x"}'],
+            'an object' => ['{"flags":{"a":1}}'],
+            'absent' => ['{}'],
+            'not an object at all' => ['"x"'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('flagsThatAreNotAList')]
+    public function testAllFlagsReportsFlagsThatAreNotAListWithANullKey(string $body): void
+    {
+        self::server()->expect(200, $body);
+        self::assertSame([], $this->flagClient()->allFlags($this->context())->toArray());
 
         self::assertCount(1, $this->errors);
         self::assertNull($this->errors[0]->key);
         self::assertSame('parse', $this->errors[0]->kind);
     }
 
-    public function testAnAnswerWithNoChoicesFieldIsNotAnError(): void
+    public function testAnAnswerWithNoValueFieldIsNotAnError(): void
     {
         self::server()->expect(200, '{}');
         $detail = $this->flagClient()->variationDetail('k', $this->context(), 'd');
@@ -135,20 +147,21 @@ final class FlagErrorTest extends TestCase
     public function testAllFlagsReportsWithANullKey(): void
     {
         self::server()->expect(500, '{}');
-        self::assertSame([], $this->flagClient()->allFlags($this->context()));
+        self::assertSame([], $this->flagClient()->allFlags($this->context())->toArray());
 
         self::assertNull($this->errors[0]->key);
         self::assertSame('server', $this->errors[0]->kind);
     }
 
-    public function testAnAnswerWithNoChoiceIsNotAnError(): void
+    public function testANullValueIsNotAnError(): void
     {
-        self::server()->expect(200, '{"choices":[]}');
+        self::server()->expect(200, '{"key":"k","value":null}');
         $detail = $this->flagClient()->variationDetail('k', $this->context(), 'd');
 
         self::assertSame([], $this->errors);
         self::assertSame('d', $detail->value);
-        self::assertSame('off', $detail->reason, 'INT-7457: the backend sends no reason');
+        self::assertSame('off', $detail->reason, 'an answer without a reason (an older server) reads off');
+        self::assertNull($detail->errorCode);
         self::assertNull($detail->error);
     }
 
@@ -166,7 +179,7 @@ final class FlagErrorTest extends TestCase
 
     public function testVariationDetailReturnsAServedValue(): void
     {
-        self::server()->expect(200, '{"choices":[{"name":"k","body":"blue"}]}');
+        self::server()->expect(200, '{"key":"k","value":"blue"}');
         $detail = $this->flagClient()->variationDetail('k', $this->context(), 'd');
 
         self::assertSame('blue', $detail->value);

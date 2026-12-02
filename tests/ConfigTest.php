@@ -415,6 +415,7 @@ final class ConfigTest extends BaseTestCase
             ['sourceId', '1'],
             ['batch', []],
             ['keepAlive', false],
+            ['flagStream', false],
         ];
     }
 
@@ -540,5 +541,65 @@ final class ConfigTest extends BaseTestCase
         self::assertSame($config->timeout, $merged->timeout);
         self::assertSame($config->scheme, $merged->scheme);
         self::assertSame($config->debug, $merged->debug);
+    }
+
+    // ---- flagStream (F15) ----
+
+    public function testTheFlagStreamDefaultsToThisProcessKind(): void
+    {
+        self::assertSame(Config::streamsByDefault(PHP_SAPI), Config::resolve(self::options())->flagStream);
+        self::assertTrue(Config::resolve(self::options())->flagStream, 'the suite runs on the CLI SAPI');
+    }
+
+    /** @return list<array{0: string, 1: bool}> */
+    public static function sapis(): array
+    {
+        return [
+            ['cli', true],
+            ['phpdbg', true],
+            ['fpm-fcgi', false],
+            ['cgi-fcgi', false],
+            ['apache2handler', false],
+            ['litespeed', false],
+            ['frankenphp', false],
+            ['CLI', false],
+            ['', false],
+        ];
+    }
+
+    /**
+     * A request-scoped process (FPM, CGI, mod_php) ends its client with the request, so a stream
+     * there would cost a connection per request and never be connected long enough to vouch for
+     * an answer.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('sapis')]
+    public function testOnlyALongLivedSapiStreamsByDefault(string $sapi, bool $streams): void
+    {
+        self::assertSame($streams, Config::streamsByDefault($sapi));
+    }
+
+    public function testTheFlagStreamCanBeSetEitherWay(): void
+    {
+        self::assertFalse(Config::resolve(self::options(['flagStream' => false]))->flagStream);
+        self::assertTrue(Config::resolve(self::options(['flagStream' => true]))->flagStream);
+    }
+
+    public function testAnExplicitNullFlagStreamMeansTheDefault(): void
+    {
+        self::assertTrue(Config::resolve(self::options(['flagStream' => null]))->flagStream);
+    }
+
+    public function testAFlagStreamThatIsNotABooleanIsRejected(): void
+    {
+        $this->expectException(IntemptConfigException::class);
+        $this->expectExceptionMessage('flagStream must be a boolean');
+        Config::resolve(self::options(['flagStream' => 'yes']));
+    }
+
+    public function testMergeCarriesTheFlagStreamForward(): void
+    {
+        $config = Config::resolve(self::options(['flagStream' => false]));
+
+        self::assertFalse($config->merge(['timeout' => 3.0])->flagStream);
     }
 }

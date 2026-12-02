@@ -13,11 +13,7 @@ namespace Intempt;
 
 final class Intempt
 {
-    /** A response the service did not answer is reported as such rather than guessed at. */
-    private const UNANSWERED = 'off';
-    private const ERRORED = 'error';
-
-    public const VERSION = '3.1.0';
+    public const VERSION = Version::SDK;
 
     /** Reserved event name the platform interprets as an identity write. */
     public const IDENTIFY_EVENT = 'Identify';
@@ -41,7 +37,8 @@ final class Intempt
     private readonly Delivery $delivery;
     private bool $optedIn = true;
     private bool $closed = false;
-    private bool $authFailureLogged = false;
+    private readonly Flags $flags;
+    private readonly Choose $choose;
 
     /** @param array<string, mixed> $options */
     public function __construct(array $options)
@@ -63,6 +60,8 @@ final class Intempt
             );
         }
 
+        $this->flags = new Flags($this->transport, fn (): Config => $this->config);
+        $this->choose = new Choose($this->transport, fn (): Config => $this->config);
         $this->consent = new Consent($this);
         $this->ecommerce = new Ecommerce($this);
     }
@@ -152,9 +151,6 @@ final class Intempt
     /**
      * Product recommendations from a feed.
      *
-     * Experiments and personalizations are deliberately absent: they resolve a
-     * web experience against a page, and a server has no page.
-     *
      * @param array<string, mixed> $options
      */
     public function recommend(array $options): mixed
@@ -203,12 +199,11 @@ final class Intempt
     // -- flags -------------------------------------------------------------
 
     /**
-     * The value assigned to this person for $key, or $defaultValue if the service did not answer.
-     *
-     * Ask for a KEY, never a mode. Whether the key names an experiment, a personalization or a
-     * flag is the platform's business: its serving query filters on channel and status and never
-     * on mode. The older surface put the mode in the method name, which forced a caller to know
-     * which it was before reading it and grew combinatorially with every new mode.
+     * The flag's value for this person, or $defaultValue. Reads `/flags/evaluate`, which records the
+     * exposure; `$disableExposure` reads `/flags/all` for this one key instead, which records
+     * nothing. Never throws for a bad key, an unanswerable context or a failed call (S11); see
+     * variationDetail() for why the default came back. Experiments and personalizations are read
+     * with choose().
      */
     public function variation(
         string $key,
@@ -216,20 +211,12 @@ final class Intempt
         mixed $defaultValue,
         bool $disableExposure = false,
     ): mixed {
-        return $this->variationDetail($key, $context, $defaultValue, $disableExposure)->value;
+        $this->assertOpen();
+
+        return $this->flags->value($key, $context, $defaultValue, $disableExposure);
     }
 
-    /**
-     * The value, plus `reason: 'error'` and the FlagError when the call failed (INT-7454).
-     *
-     * The service sends no reason (INT-7457): a held-back person's experience is absent from the
-     * response rather than present with a cause, so a served value and an unassigned key both read
-     * `off`. That is stated, not guessed. What this does distinguish is a failure, which used to be
-     * indistinguishable from "off".
-     *
-     * Reading a key records the exposure. `$disableExposure` evaluates without recording it, for a
-     * pre-render or a prefetch whose value may never be shown (INT-7456).
-     */
+    /** The value plus the server's reason, variationId, valueType, rule and variant (F6), or the error code. */
     public function variationDetail(
         string $key,
         FlagContext $context,
@@ -237,63 +224,29 @@ final class Intempt
         bool $disableExposure = false,
     ): FlagDetail {
         $this->assertOpen();
-        Validate::flagKey($key, 'variation');
-        $this->assertAnswerable($context, 'variation');
 
-        [$choices, $error] = $this->choose($context, [$key], $key, !$disableExposure);
-        if ($error !== null) {
-            return new FlagDetail($defaultValue, self::ERRORED, $error);
-        }
-        foreach ($choices as $choice) {
-            if (($choice['name'] ?? null) !== $key) {
-                continue;
-            }
-
-            // The reason is NOT read off the wire: `ExperienceApiChoose` carries only
-            // name/group/body, so a `reason` key can only arrive from a fixture (INT-7457).
-            return new FlagDetail($choice['body'] ?? $defaultValue, self::UNANSWERED);
-        }
-
-        return new FlagDetail($defaultValue, self::UNANSWERED);
+        return $this->flags->detail($key, $context, $defaultValue, $disableExposure);
     }
 
     /**
-     * Every key assigned to this person, in one call.
-     *
-     * Evaluation only: the request carries `exposure: false`, so enumerating keys no longer enrols the
-     * caller in every running experiment (INT-7456). Reading a key with `variation()` is what records
-     * its exposure. Until audience-service honours the field it is ignored and every evaluation still
-     * reports an exposure (`ChooserHelper.display` -> `publishEvent`), so on such a backend this
-     * remains an enumerate-or-debug call, not a request-path read.
-     *
-     * @return array<string, mixed>
+     * Every flag served to this person, in one call to `/flags/all`, which records nothing. The
+     * first read of each served key from the returned map records its exposure; see FlagMap.
      */
-    public function allFlags(FlagContext $context): array
+    public function allFlags(FlagContext $context): FlagMap
     {
         $this->assertOpen();
-        $this->assertAnswerable($context, 'allFlags');
-        $out = [];
-        foreach ($this->choose($context, null, null, false)[0] as $choice) {
-            $name = $choice['name'] ?? null;
-            if (is_string($name) && $name !== '') {
-                $out[$name] = $choice['body'] ?? null;
-            }
-        }
 
-        return $out;
+        return $this->flags->all($context);
     }
 
+    /** A served value of another type returns the default, never a coercion: (bool) 'false' is true. */
     public function boolVariation(
         string $key,
         FlagContext $context,
         bool $defaultValue,
         bool $disableExposure = false,
     ): bool {
-        $value = $this->variation($key, $context, $defaultValue, $disableExposure);
-
-        // A served value of the wrong type is a misconfiguration, not something to coerce:
-        // (bool) 'false' is true, and a silent coercion is indistinguishable from a real answer.
-        return is_bool($value) ? $value : $defaultValue;
+        return $this->variation($key, $context, $defaultValue, $disableExposure);
     }
 
     public function stringVariation(
@@ -302,9 +255,7 @@ final class Intempt
         string $defaultValue,
         bool $disableExposure = false,
     ): string {
-        $value = $this->variation($key, $context, $defaultValue, $disableExposure);
-
-        return is_string($value) ? $value : $defaultValue;
+        return $this->variation($key, $context, $defaultValue, $disableExposure);
     }
 
     public function numberVariation(
@@ -313,193 +264,66 @@ final class Intempt
         int|float $defaultValue,
         bool $disableExposure = false,
     ): int|float {
-        $value = $this->variation($key, $context, $defaultValue, $disableExposure);
-
-        // is_numeric() would accept the STRING '42', so the check is on type, not value.
-        // No bool guard is needed here: unlike Python, PHP's is_int() is false for true.
-        return is_int($value) || is_float($value) ? $value : $defaultValue;
+        return $this->variation($key, $context, $defaultValue, $disableExposure);
     }
 
     /**
-     * A JSON object or a JSON array body, returned as-is.
-     *
-     * Keyed `array-key`, not `string`: a JSON *array* body decodes to a PHP list, `is_array()`
-     * accepts it and it is returned with integer keys. Typing it `array<string, mixed>` said
-     * otherwise.
-     *
-     * @param array<array-key, mixed> $defaultValue
-     * @return array<array-key, mixed>
+     * Any JSON value: an object decodes to an associative array, as every body the SDK reads does.
+     * Typed against the default like the other calls: an array default accepts any JSON value unless
+     * the server declares another valueType, a scalar default only its own type, null anything. A
+     * flag that serves null returns the default.
      */
     public function jsonVariation(
         string $key,
         FlagContext $context,
-        array $defaultValue,
+        mixed $defaultValue,
         bool $disableExposure = false,
-    ): array {
-        $value = $this->variation($key, $context, $defaultValue, $disableExposure);
+    ): mixed {
+        $this->assertOpen();
 
-        return is_array($value) ? $value : $defaultValue;
+        return $this->flags->json($key, $context, $defaultValue, $disableExposure);
     }
 
     /**
      * Returns immediately.
      *
-     * Present so the cross-SDK surface is the same everywhere, and so a caller porting from an SDK
-     * that polls a local flag store does not have to remove the call. Evaluation here is remote:
-     * each variation() is a request, so there is no local state to wait for.
+     * Present so the cross-SDK surface is the same everywhere. Evaluation here is remote; the F15
+     * cache only remembers answers the server gave, so there is nothing to load or wait for.
+     *
+     * @deprecated Nothing to wait for; removed in the next major (Beso, 2026-12-01), in every SDK.
      */
     public function waitForInitialization(?int $timeoutMs = null): void
     {
-        // $timeoutMs is accepted and ignored on purpose - there is no local store to wait for, so
-        // there is nothing a timeout could bound. Stated here because PHPStan L5 does not report an
-        // unused parameter, leaving a reader nothing else to go on.
+        // $timeoutMs is accepted and ignored on purpose: there is no ruleset to load a timeout could
+        // bound. Stated because PHPStan L5 does not report an unused parameter.
         unset($timeoutMs);
 
         $this->assertOpen();
     }
 
-    /**
-     * A context the service cannot answer is a caller mistake, so it raises here.
-     *
-     * This is deliberately NOT absorbed the way a transport failure is. `choose()` returns
-     * the caller's default on a 5xx or a timeout because a personalization outage must not take the
-     * request path down with it. An unanswerable identity is a different thing: it is a programming
-     * error, it never recovers, and absorbing it produces an integration that looks healthy while
-     * every flag reads its default forever. Every other identified call in this SDK validates its
-     * identity up front — `Validate::identifier()` — and this is the same rule for the flag path.
-     */
-    private function assertAnswerable(FlagContext $context, string $method): void
-    {
-        if (!$context->hasIdentity($this->config->sourceId)) {
-            throw new IntemptConfigException(sprintf(
-                '%s: context needs either userId, or profileId together with a sourceId '
-                    . 'configured on the client — the serving endpoint resolves an entity by '
-                    . 'userId, or by sourceId plus profileId, and rejects anything else',
-                $method
-            ));
-        }
-    }
+    // -- experiences -------------------------------------------------------
 
     /**
-     * A transport failure returns no choices rather than throwing.
+     * Experiments and personalizations served to this person, from `/optimization/choose-api`.
      *
-     * This is the entire reason $defaultValue is required: a network failure, a 5xx or a timeout
-     * must resolve to the value the caller chose. A flag SDK that throws when the service is
-     * unreachable takes the application down with it, which is the opposite of what a kill switch
-     * is for. A validation mistake still throws, because that is a programming error the caller
-     * can fix rather than a runtime condition to absorb.
-     *
-     * The failure is still reported: onFlagError, and a FlagError for variationDetail() (INT-7454).
+     * Pass `$names` and/or `$groups`: with neither, every eligible API experience is evaluated, and
+     * so exposed, on every call. `$disableExposure` evaluates without recording an exposure or
+     * spending a `once` gate. Bounded by flagTimeout (D19). A failed call returns [] and logs; a bad
+     * context or name raises IntemptConfigException.
      *
      * @param list<string>|null $names
-     * @return array{0: list<array<string, mixed>>, 1: FlagError|null}
+     * @param list<string>|null $groups
+     * @return list<Choice>
      */
-    private function choose(FlagContext $context, ?array $names, ?string $key, bool $recordExposure): array
-    {
-        $body = Validate::compact([
-            'identification' => Validate::compact([
-                'userId' => $context->userId,
-                'profileId' => $context->profileId,
-                'sourceId' => $this->config->sourceId !== null
-                    ? (string) $this->config->sourceId
-                    : null,
-            ]),
-            'names' => $names,
-            // Omitted when the caller supplies none, rather than sent as null: `ChooserHelper`
-            // rewrites a blank session to the literal "default", so every exposure would otherwise
-            // land in one shared session and `ONCE_PER_VISIT` would degrade to `ONCE`.
-            'sessionId' => $context->sessionId,
-            // NOT decoration. `ExperienceRequest` splices this straight into the serving SQL as a
-            // raw predicate: null becomes "0", which matches nothing, ever - every flag would return
-            // its default in production while this suite stayed green. ALL becomes "1". Hardcoding
-            // it also means device targeting is bypassed rather than honoured, which is correct for
-            // a server SDK that has no user agent to read.
-            'device' => 'all',
-            // Absent, not true, when recording: a backend without the field (and every older SDK)
-            // records exactly as before. false = evaluate only (CONTRACT-R2 §S4).
-            'exposure' => $recordExposure ? null : false,
-        ]);
+    public function choose(
+        ChooseContext $context,
+        ?array $names = null,
+        ?array $groups = null,
+        bool $disableExposure = false,
+    ): array {
+        $this->assertOpen();
 
-        try {
-            $response = $this->transport->post(
-                $this->config->projectPath('/optimization/choose-api'),
-                $body
-            );
-        } catch (\Throwable $e) {
-            return [[], $this->flagFailed(self::classifyFlagError($key, $e))];
-        }
-
-        if (!is_array($response)) {
-            return [[], $this->flagFailed(new FlagError($key, 'parse'))];
-        }
-        // Missing or null `choices` is an honest "nothing served"; anything else that is not a list
-        // is a malformed answer. Same rule as intempt-node src/flags.ts #choose.
-        $choices = $response['choices'] ?? [];
-        if (!is_array($choices) || !array_is_list($choices)) {
-            return [[], $this->flagFailed(new FlagError($key, 'parse'))];
-        }
-
-        return [$choices, null];
-    }
-
-    private static function classifyFlagError(?string $key, \Throwable $error): FlagError
-    {
-        if (!$error instanceof IntemptApiException) {
-            return new FlagError($key, 'network');
-        }
-        $status = $error->status;
-        if ($status === null) {
-            return new FlagError($key, $error->timedOut ? 'timeout' : 'network');
-        }
-        $kind = match (true) {
-            $status === 401 || $status === 403 => 'auth',
-            $status === 408 => 'timeout',
-            $status === 429 || $status >= 500 => 'server',
-            default => 'bad_request',
-        };
-
-        return new FlagError($key, $kind, $status);
-    }
-
-    private function flagFailed(FlagError $error): FlagError
-    {
-        // config->logger is nullable; config->logger() is the accessor that falls back to a
-        // NullLogger. Reaching for the property directly made the error handler itself throw.
-        $logger = $this->config->logger();
-        if ($error->kind === 'auth') {
-            $message = sprintf(
-                '[intempt] flag service rejected the credentials (%d) for %s, sourceId %s; '
-                    . 'every flag returns its default until the API key is fixed',
-                (int) $error->status,
-                (string) $this->config->credentials,
-                $this->config->sourceId ?? 'none'
-            );
-            // Once per client: a bad key fails every call, and an error line per call buries the logs.
-            if ($this->authFailureLogged) {
-                $logger->debug($message);
-            } else {
-                $this->authFailureLogged = true;
-                $logger->error($message);
-            }
-        } else {
-            $logger->warning('[intempt] flag evaluation failed, using defaults', [
-                'kind' => $error->kind,
-                'status' => $error->status,
-            ]);
-        }
-
-        $hook = $this->config->onFlagError;
-        if ($hook !== null) {
-            try {
-                $hook($error);
-            } catch (\Throwable $hookError) {
-                $logger->error('[intempt] onFlagError hook threw; ignored', [
-                    'error' => $hookError->getMessage(),
-                ]);
-            }
-        }
-
-        return $error;
+        return $this->choose->choose($context, $names, $groups, $disableExposure);
     }
 
     // -- privacy ----------------------------------------------------------
@@ -515,10 +339,21 @@ final class Intempt
      *
      * recommend() is unaffected — it sends an identifier the caller already
      * holds and returns a decision rather than storing anything.
+     *
+     * Already-buffered events are discarded at once (SDK-API-CONTRACT optOut, Beso 2026-12-01),
+     * so an optIn before the next flush does not send them. The send-time gate stays as the
+     * backstop for a batch already in flight.
      */
     public function optOut(): void
     {
         $this->optedIn = false;
+        $discarded = $this->buffer?->discard() ?? 0;
+        if ($discarded > 0) {
+            $this->config->logger()->warning(sprintf(
+                '[intempt] opted out; discarding %d buffered event(s) rather than sending',
+                $discarded
+            ));
+        }
     }
 
     public function isOptedIn(): bool
@@ -554,13 +389,17 @@ final class Intempt
 
     /**
      * Drain the buffer and say how many events were sent and how many failed. Events kept because
-     * the server was unreachable are in neither count. A no-op (0/0) when batching is off.
+     * the server was unreachable are in neither count; the counts are 0/0 when batching is off.
+     * Also sends the flag exposures that allFlags() maps have queued, which the counts leave out.
      *
      * @return array{sent: int, failed: int}
      */
     public function flush(): array
     {
-        return $this->buffer?->flush() ?? ['sent' => 0, 'failed' => 0];
+        $result = $this->buffer?->flush() ?? ['sent' => 0, 'failed' => 0];
+        $this->flags->flush();
+
+        return $result;
     }
 
     /**
@@ -576,6 +415,7 @@ final class Intempt
         }
         $result = $this->buffer?->close() ?? ['sent' => 0, 'failed' => 0];
         $this->closed = true;
+        $this->flags->close();
         $this->transport->close();
 
         return $result;

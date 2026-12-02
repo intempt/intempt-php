@@ -17,7 +17,7 @@ final class Config
 
     /** Options fixed at construction because the curl handle is built once. */
     private const FIXED = [
-        'org', 'project', 'apiKey', 'sourceId', 'batch', 'keepAlive',
+        'org', 'project', 'apiKey', 'sourceId', 'batch', 'keepAlive', 'flagStream',
         // The delivery policy holds it from construction, the same as the buffer.
         'onDeliveryFailure',
     ];
@@ -49,7 +49,21 @@ final class Config
         public readonly ?\Closure $onDeliveryFailure = null,
         /** @var (\Closure(FlagError): void)|null */
         public readonly ?\Closure $onFlagError = null,
+        /** Seconds. Flag reads and choose() sit on the render path, so they give up long before tracking does (S11). */
+        public readonly float $flagTimeout = 2.0,
+        /** One `/flags/stream` connection per client, gating the 60 s flag cache (F15). */
+        public readonly bool $flagStream = false,
     ) {
+    }
+
+    /**
+     * The SAPIs whose process outlives a request: CLI workers, queue consumers, RoadRunner,
+     * Swoole, ReactPHP. Under FPM, CGI or mod_php a client ends with its request, so a stream
+     * would cost a connection per request and would rarely be connected before the request ends.
+     */
+    public static function streamsByDefault(string $sapi): bool
+    {
+        return $sapi === 'cli' || $sapi === 'phpdbg';
     }
 
     public function projectPath(string $suffix): string
@@ -120,6 +134,8 @@ final class Config
             throw new IntemptConfigException('timeout must be a positive number of seconds');
         }
 
+        $flagTimeout = self::flagTimeout($options['flagTimeout'] ?? 2.0);
+
         $maxRequestEvents = $options['maxRequestEvents'] ?? 50;
         if (!is_int($maxRequestEvents) || $maxRequestEvents < 1) {
             throw new IntemptConfigException('maxRequestEvents must be a positive integer');
@@ -136,6 +152,11 @@ final class Config
                 maxQueue: $batch['maxQueue'] ?? 10_000,
                 flushOnExit: $batch['flushOnExit'] ?? true,
             );
+        }
+
+        $flagStream = $options['flagStream'] ?? self::streamsByDefault(PHP_SAPI);
+        if (!is_bool($flagStream)) {
+            throw new IntemptConfigException('flagStream must be a boolean');
         }
 
         $logger = $options['logger'] ?? null;
@@ -160,7 +181,18 @@ final class Config
             logger: $logger,
             onDeliveryFailure: self::hook($options, 'onDeliveryFailure'),
             onFlagError: self::hook($options, 'onFlagError'),
+            flagTimeout: $flagTimeout,
+            flagStream: $flagStream,
         );
+    }
+
+    private static function flagTimeout(mixed $value): float
+    {
+        if ((!is_int($value) && !is_float($value)) || $value <= 0) {
+            throw new IntemptConfigException('flagTimeout must be a positive number of seconds');
+        }
+
+        return (float) $value;
     }
 
     /** @param array<string, mixed> $options */
@@ -234,6 +266,8 @@ final class Config
             onFlagError: array_key_exists('onFlagError', $patch)
                 ? self::hook($patch, 'onFlagError')
                 : $this->onFlagError,
+            flagTimeout: self::flagTimeout($patch['flagTimeout'] ?? $this->flagTimeout),
+            flagStream: $this->flagStream,
         );
     }
 

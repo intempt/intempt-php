@@ -50,6 +50,8 @@ final class BufferTest extends TestCase
     /** Seconds, read by the buffer's injected clock. */
     private float $now = 100.0;
 
+    private int $pid = 100;
+
     /** @param callable(list<array<string, mixed>>): void $send */
     private function buffer(
         callable $send,
@@ -68,6 +70,7 @@ final class BufferTest extends TestCase
                 $this->sleeps[] = $ms;
             }),
             fn (): float => $this->now,
+            fn (): int => $this->pid,
         );
     }
 
@@ -332,6 +335,57 @@ final class BufferTest extends TestCase
             self::counting($attempts, ...$failures),
             self::options(size: 2, flushMs: 1_000, maxQueue: 100)
         );
+    }
+
+    // -- fork ---------------------------------------------------------------
+
+    public function testAForkedChildDropsTheInheritedQueueWithoutReportingItAndSendsItsOwn(): void
+    {
+        $sent = [];
+        $buffer = $this->buffer(static function (array $events) use (&$sent): void {
+            $sent[] = array_column($events, 'name');
+        });
+        $buffer->enqueue(self::event('parent'));
+
+        $this->pid = 101;
+        self::assertSame(['sent' => 0, 'failed' => 0], $buffer->flush());
+        self::assertSame(0, $buffer->size());
+
+        $buffer->enqueue(self::event('child'));
+        $buffer->close();
+
+        self::assertSame([['child']], $sent);
+        self::assertSame([], $this->logger->calls['error']);
+    }
+
+    public function testAChildsFirstEnqueueDropsTheInheritedEvents(): void
+    {
+        $attempts = 0;
+        $buffer = $this->buffer(self::counting($attempts), self::options(size: 2));
+        $buffer->enqueue(self::event('parent'));
+
+        $this->pid = 101;
+        $buffer->enqueue(self::event('child'));
+
+        self::assertSame(0, $attempts, 'the inherited event made up a full batch');
+        self::assertSame(1, $buffer->size());
+    }
+
+    public function testAForkedChildDoesNotWaitOutTheParentsKeptBatch(): void
+    {
+        $attempts = 0;
+        $buffer = $this->offlineThenUp($attempts, 1);
+        $buffer->enqueue(self::event('a'));
+        $buffer->enqueue(self::event('b'));
+        self::assertSame(1, $attempts);
+
+        $this->pid = 101;
+        $buffer->flush();
+        $buffer->enqueue(self::event('c'));
+        $buffer->enqueue(self::event('d'));
+
+        self::assertSame(2, $attempts);
+        self::assertSame(0, $buffer->size());
     }
 
     public function testEnqueueStartsNoAttemptWhileAKeptBatchWaits(): void
@@ -632,5 +686,70 @@ final class BufferTest extends TestCase
             }
         }
         self::assertSame(['after'], $names);
+    }
+
+    public function testOptOutDiscardsTheQueueSoAnOptInBeforeTheFlushSendsNothingFromBefore(): void
+    {
+        // SDK-API-CONTRACT optOut (Beso, 2026-12-01): the send-time gate alone let an optIn before
+        // the flush send events captured before the optOut.
+        $client = $this->batchedClient();
+        $client->track('before', ['userId' => 'u1']);
+        $client->optOut();
+
+        self::assertSame(0, $client->buffered());
+        self::assertTrue($this->logger->has('warning', 'opted out; discarding 1 buffered event(s)'));
+
+        $client->optIn();
+        $client->flush();
+
+        self::assertSame([], self::server()->requests());
+    }
+
+    public function testDiscardDuringASendKeepsTheInFlightBatchAndDropsOnlyTheRest(): void
+    {
+        // The flush splices the in-flight head by count after the send returns; a discard that
+        // also removed the head would make that splice eat events enqueued after the discard.
+        $sent = [];
+        $discarded = null;
+        $buffer = null;
+        $buffer = $this->buffer(
+            static function (array $events) use (&$buffer, &$sent, &$discarded): void {
+                $sent[] = array_column($events, 'name');
+                if ($discarded === null) {
+                    $buffer->enqueue(self::event('queued'));
+                    $discarded = $buffer->discard();
+                    $buffer->enqueue(self::event('after'));
+                }
+            },
+            self::options(size: 2)
+        );
+        $buffer->enqueue(self::event('a'));
+        $buffer->enqueue(self::event('b'));
+        $buffer->flush();
+
+        self::assertSame(1, $discarded);
+        self::assertSame([['a', 'b'], ['after']], $sent);
+        self::assertSame(0, $buffer->size());
+    }
+
+    public function testAnUnreachedBatchInFlightAcrossDiscardIsNotKeptForTheNextFlush(): void
+    {
+        // Kept, it would ride the next flush after an optIn (Node closes this with #generation).
+        $sent = [];
+        $buffer = null;
+        $buffer = $this->buffer(
+            static function (array $events) use (&$buffer, &$sent): void {
+                $sent[] = array_column($events, 'name');
+                $buffer->discard();
+
+                throw new IntemptApiException('connection refused', unreached: true);
+            }
+        );
+        $buffer->enqueue(self::event('before-opt-out'));
+        $buffer->flush();
+
+        self::assertSame(0, $buffer->size());
+        $buffer->flush();
+        self::assertSame([['before-opt-out']], $sent);
     }
 }

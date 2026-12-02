@@ -23,10 +23,12 @@ final class FakeServer
     private function __construct(
         private readonly int $port,
         private readonly string $stateDir,
+        private readonly int $workers,
     ) {
     }
 
-    public static function start(): self
+    /** More than one worker when a test holds a `/flags/stream` open while it reads flags. */
+    public static function start(int $workers = 1): self
     {
         $port = self::freePort();
         $stateDir = sys_get_temp_dir() . '/intempt-test-' . getmypid() . '-' . $port;
@@ -34,7 +36,7 @@ final class FakeServer
             mkdir($stateDir, 0o700, true);
         }
 
-        $server = new self($port, $stateDir);
+        $server = new self($port, $stateDir, $workers);
         $server->spawn();
         $server->reset();
 
@@ -50,6 +52,38 @@ final class FakeServer
     {
         file_put_contents($this->stateDir . '/replies.json', '[]');
         file_put_contents($this->stateDir . '/requests.jsonl', '');
+        file_put_contents($this->stateDir . '/streams.json', '[]');
+        file_put_contents($this->stateDir . '/stream-requests.jsonl', '');
+        file_put_contents($this->stateDir . '/stream-inbox', '');
+    }
+
+    /**
+     * The next `GET .../flags/stream` answers $status; a 200 then stays open for $holdMs and
+     * sends whatever push() appends. Unscripted stream requests get a 404, and none of them
+     * appears in requests() or takes a reply queued by expect().
+     */
+    public function expectStream(int $status = 200, int $holdMs = 10_000): void
+    {
+        $file = $this->stateDir . '/streams.json';
+        $current = json_decode((string) @file_get_contents($file), true) ?: [];
+        $current[] = ['status' => $status, 'holdMs' => $holdMs];
+        file_put_contents($file, json_encode($current));
+    }
+
+    public function push(string $bytes): void
+    {
+        file_put_contents($this->stateDir . '/stream-inbox', $bytes, FILE_APPEND);
+    }
+
+    /** @return list<array{method:string, path:string, headers:array<string,string>}> */
+    public function streamRequests(): array
+    {
+        $raw = trim((string) @file_get_contents($this->stateDir . '/stream-requests.jsonl'));
+
+        return $raw === '' ? [] : array_map(
+            static fn (string $line): array => json_decode($line, true),
+            explode("\n", $raw)
+        );
     }
 
     /** @param array<string, string> $headers */
@@ -135,6 +169,9 @@ final class FakeServer
             2 => ['file', '/dev/null', 'w'],
         ];
         $env = ['INTEMPT_TEST_STATE' => $this->stateDir] + getenv();
+        if ($this->workers > 1) {
+            $env['PHP_CLI_SERVER_WORKERS'] = (string) $this->workers;
+        }
 
         $process = proc_open($command, $descriptors, $pipes, null, $env);
         if (!is_resource($process)) {

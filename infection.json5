@@ -9,6 +9,9 @@
     "logs": {
         "text": "infection.log"
     },
+    // The default 10 s killed the stream mutants' runs before their tests ended (252 skipped);
+    // the whole suite takes ~17 s, so no covering subset reaches 30.
+    "timeout": 30,
     "minMsi": 85,
     "minCoveredMsi": 85,
     "testFramework": "phpunit"

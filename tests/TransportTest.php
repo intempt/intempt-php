@@ -298,6 +298,42 @@ final class TransportTest extends TestCase
         self::assertCount(3, self::server()->requests());
     }
 
+    public function testAForkedChildOpensItsOwnConnectionAndKeepsTheInheritedOneOpen(): void
+    {
+        self::server()->expectMany(2, 200, '{}');
+        $pid = 100;
+        $config = $this->config(['keepAlive' => true]);
+        $transport = new Transport($config, $config->credentials, static function () use (&$pid): int {
+            return $pid;
+        });
+        $transport->post('/x', []);
+        $inherited = \WeakReference::create($this->handleOf($transport));
+
+        $pid = 101;
+        $transport->post('/x', []);
+
+        self::assertNotSame($inherited->get(), $this->handleOf($transport));
+        self::assertNotNull($inherited->get(), "freeing the inherited handle closes the parent's socket");
+    }
+
+    public function testAForkedChildsCloseKeepsTheInheritedConnectionOpen(): void
+    {
+        self::server()->expect(200, '{}');
+        $pid = 100;
+        $config = $this->config(['keepAlive' => true]);
+        $transport = new Transport($config, $config->credentials, static function () use (&$pid): int {
+            return $pid;
+        });
+        $transport->post('/x', []);
+        $inherited = \WeakReference::create($this->handleOf($transport));
+
+        $pid = 101;
+        $transport->close();
+
+        self::assertNull($this->handleOf($transport));
+        self::assertNotNull($inherited->get(), "freeing the inherited handle closes the parent's socket");
+    }
+
     public function testDisablingKeepAliveRetainsNoHandle(): void
     {
         self::server()->expectMany(3, 200, '{}');

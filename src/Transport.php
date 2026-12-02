@@ -21,11 +21,17 @@ final class Transport
 {
     private \CurlHandle|null $handle = null;
     private bool $closed = false;
+    private readonly \Closure $pid;
+    private int $owner;
 
+    /** @param (\Closure(): int)|null $pid */
     public function __construct(
         private Config $config,
         private readonly ApiKeyCredentials $credentials,
+        ?\Closure $pid = null,
     ) {
+        $this->pid = $pid ?? static fn (): int => (int) getmypid();
+        $this->owner = ($this->pid)();
     }
 
     public function setConfig(Config $config): void
@@ -72,8 +78,9 @@ final class Transport
      *
      * @throws IntemptApiException
      */
-    public function post(string $path, mixed $body): mixed
+    public function post(string $path, mixed $body, ?float $timeout = null): mixed
     {
+        $seconds = $timeout ?? $this->config->timeout;
         if ($this->closed) {
             throw new IntemptApiException('client is closed');
         }
@@ -92,13 +99,13 @@ final class Transport
             CURLOPT_POSTFIELDS => $payload,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_HEADER => true,
-            CURLOPT_TIMEOUT_MS => (int) ($this->config->timeout * 1000),
-            CURLOPT_CONNECTTIMEOUT_MS => (int) ($this->config->timeout * 1000),
+            CURLOPT_TIMEOUT_MS => (int) ($seconds * 1000),
+            CURLOPT_CONNECTTIMEOUT_MS => (int) ($seconds * 1000),
             CURLOPT_HTTPHEADER => [
                 'Content-Type: application/json',
                 'Content-Length: ' . strlen($payload),
                 'Authorization: ' . $this->credentials->authorizationHeader(),
-                'X-Intempt-Lib: intempt-php/' . Intempt::VERSION,
+                'X-Intempt-Lib: intempt-php/' . Version::SDK,
                 'Expect:',
             ],
         ]);
@@ -114,7 +121,7 @@ final class Transport
             $this->dropHandle();
             if ($errno === CURLE_OPERATION_TIMEDOUT) {
                 throw new IntemptApiException(
-                    sprintf('request timed out after %.1fs', $this->config->timeout),
+                    sprintf('request timed out after %.1fs', $seconds),
                     timedOut: true,
                     unreached: $unreached,
                 );
@@ -158,6 +165,37 @@ final class Transport
         }
     }
 
+    /**
+     * The `/flags/stream` connection, non-blocking: nothing moves until the handle is pumped.
+     *
+     * @param \Closure(): void $onOpen
+     * @param \Closure(string, string): void $onMessage
+     * @param \Closure(): void $onClose
+     * @param (\Closure(): float)|null $clock seconds
+     */
+    public function openStream(
+        string $path,
+        \Closure $onOpen,
+        \Closure $onMessage,
+        \Closure $onClose,
+        ?\Closure $clock = null,
+    ): StreamHandle {
+        return new SseStream(
+            $this->config->baseUrl() . $path,
+            [
+                'Accept: text/event-stream',
+                'Cache-Control: no-cache',
+                'Authorization: ' . $this->credentials->authorizationHeader(),
+                'X-Intempt-Lib: intempt-php/' . Version::SDK,
+            ],
+            $this->config->logger(),
+            $onOpen,
+            $onMessage,
+            $onClose,
+            $clock ?? static fn (): float => microtime(true),
+        );
+    }
+
     public function close(): void
     {
         $this->closed = true;
@@ -166,6 +204,7 @@ final class Transport
 
     private function handle(): \CurlHandle
     {
+        $this->adoptAfterFork();
         if ($this->handle !== null && $this->config->keepAlive) {
             return $this->handle;
         }
@@ -180,8 +219,27 @@ final class Transport
         return $handle;
     }
 
+    /**
+     * A forked child inherits the keep-alive connection; a request from each process on the one
+     * socket interleaves both exchanges. The child opens its own instead. The inherited handle is
+     * kept referenced for the life of the process, never freed: freeing it makes curl close (over
+     * TLS, shut down) the socket the parent is still using.
+     */
+    private function adoptAfterFork(): void
+    {
+        $pid = ($this->pid)();
+        if ($pid === $this->owner) {
+            return;
+        }
+        $this->owner = $pid;
+        static $inherited = [];
+        $inherited[] = $this->handle;
+        $this->handle = null;
+    }
+
     private function dropHandle(): void
     {
+        $this->adoptAfterFork();
         // No curl_close(): it has been a no-op since PHP 8.0, where CurlHandle
         // became a proper object freed by refcount, and it is deprecated as of
         // 8.5. Dropping the reference is what actually closes the connection.

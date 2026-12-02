@@ -20,10 +20,10 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
   a boolean returns the caller's default, not `true`. Coercion makes a misconfiguration look like a
   deliberate value.
 - **`variationDetail` is public, in every SDK** (Beso ruling R1, 2026-11-13), together with
-  `FlagDetail`, its `reason`, `disableExposure` and `onFlagError`. What it can tell you is limited
-  by the wire: the serving response sends no reason (INT-7457), so a served value and an unassigned
-  key both read `off`. Its job is to separate a FAILURE (`reason: 'error'` plus the `FlagError`)
-  from "off", which a bare `variation()` cannot. Do not invent a reason the response did not send.
+  `FlagDetail`, its `reason`, `disableExposure` and `onFlagError`. The reason is the server's,
+  passed through unmapped (F6); an older answer without one reads `off`. A default returned for a
+  known cause reads `reason: 'error'` with an OpenFeature `errorCode`. Do not invent a reason the
+  response did not send.
 - **Evaluation is REMOTE only.** No local rule engine, no flag store to poll, and no hashing
   utility: the server decides, so no second implementation can disagree with it.
   `check-no-local-bucketing.mjs` enforces this in CI (EXP-ASSIGN-001..005) and a new bucketing
@@ -31,19 +31,27 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
   otherwise: `VariantChooserService` draws with `SecureRandom().nextInt(100)` and PERSISTS the draw
   under a `VariantChooseKey`. There is no hash and no bucket count. An SDK cannot re-derive a draw
   it never witnessed, which is why the rule is absolute rather than a matter of matching algorithms.
-- **A validation mistake throws; a service problem does not.** A blank key or a missing default is a
-  programming error the caller can fix, so it fails loudly at the call site. A 5xx is a runtime
-  condition to absorb.
+- **No flag call throws (S11, Beso 2026-11-18).** A bad key returns the default with
+  `FLAG_NOT_FOUND`, an unanswerable context with `TARGETING_KEY_MISSING`, and neither reaches the
+  wire; one warning per key keeps a typo visible. Only a closed client throws, because that is a
+  lifecycle error rather than a read. `choose()` is not a flag call: a bad context or name throws.
 
 ## Flags: three things the surface does not say for itself
 
-**`allFlags()` evaluates; `variation()` exposes.** `allFlags()` sends `exposure: false`, so it no longer
-records an exposure against every running experiment; reading a key with `variation()` (and the typed
-variants) records that key's exposure, and `disableExposure: true` opts a single read out for a
-pre-render or prefetch (INT-7456, CONTRACT-R2 §S4). This needs the audience-service side of INT-7456:
-a backend without the `exposure` field ignores it and still records an exposure for every evaluation
-(`ChooserHelper.display` -> `publishEvent` -> Kafka), so until that ships treat `allFlags()` as an
-enumerate-or-debug call and read two keys with two `variation()` calls.
+**Exposure is chosen by route (F32).** `variation()` reads `/flags/evaluate`, which records the
+exposure on the server. `disableExposure: true` reads `/flags/all` with that one key, which records
+nothing, for a pre-render or prefetch. `allFlags()` reads `/flags/all` and returns a `FlagMap`: the
+first read of each served key (`$flags['k']`, `get()`, `foreach`, `toArray()`, `json_encode`) queues
+one `/flags/expose` for that map; `isset()`, `has()`, `keys()` and `count()` queue nothing. A read
+never waits on the network (Beso 2026-11-27): the queue is sent by `flush()`, `close()`, the next
+`allFlags()` on that client (the bound for a long-running worker, which may never reach shutdown),
+and a shutdown hook that under FPM calls `fastcgi_finish_request()` first, so the response is not
+held. Each send is bounded by `flagTimeout`; a timeout or network error ends that pass and keeps the
+rest for the next one, and a failed send is logged once per kind and never reaches the caller. Flags never go through `/optimization/choose-api` (D20); experiments and
+personalizations are read with `choose()`. A read answered from the F15 cache (stream connected,
+answer under 60 s old) sends nothing, so it records no exposure, as in Node. The stream has no
+thread of its own: `Flags::detail()` pumps it before reading the cache and again after the server
+answers, so a drop that landed mid-read leaves that answer untrusted.
 
 **Identifier precedence is not the argument order.** `buildAudienceRequest` tests
 `sourceId != null && profileId` non-blank FIRST and only then falls through to `userId`. A context

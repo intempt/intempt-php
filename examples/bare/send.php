@@ -24,6 +24,7 @@
 
 declare(strict_types=1);
 
+use Intempt\ChooseContext;
 use Intempt\DeliveryFailure;
 use Intempt\FlagContext;
 use Intempt\Intempt;
@@ -126,34 +127,38 @@ try {
     $intempt->consent->grant(['userId' => $userId, 'category' => 'marketing']);
 
     // --- flags ---------------------------------------------------------
-    // Ask for a KEY. Whether it names an experiment, a personalization or a
-    // flag is the platform's business, and this call does not change when that
-    // does.
-    //
     // ONE identifier, on purpose. A profileId alongside a configured sourceId
     // takes precedence and the userId is then never read, so passing both would
     // segment on the device while looking like it segments on the person.
-    // sessionId is optional; without it every exposure lands in a session the
-    // service names "default" and a once-per-visit experience serves once ever.
+    // sessionId is optional and is recorded on the exposure.
     $context = new FlagContext(userId: $userId, sessionId: 'sample-session');
 
     // The default is not optional and it is a real decision: it is what you get
     // when Intempt cannot be reached. Choose the behaviour you already have.
+    // Under FPM every check asks the server (/flags/evaluate), which records the
+    // exposure; a CLI worker may answer a repeat read from memory (F15).
     $cta = $intempt->stringVariation('pricing_cta', $context, 'Get started');
     echo 'variation  -> pricing_cta = ' . $cta . PHP_EOL;
 
-    // A JSON body comes back as-is. An object gives string keys, an array gives
-    // a list — hence array-key, not string.
+    // Any JSON value comes back as-is: an object gives string keys, an array a
+    // list, a scalar itself. A scalar default would accept only its own type.
     $limits = $intempt->jsonVariation('rate_limits', $context, ['perMinute' => 60]);
     echo 'jsonVariation -> ' . json_encode($limits) . PHP_EOL;
 
-    // allFlags evaluates without recording exposures; variation() is what records
-    // one. On a backend that predates INT-7456 every evaluation still reports an
-    // exposure, so prefer two variation() calls on a request path. See
-    // docs/CONVENTIONS.md.
+    // allFlags records nothing; reading a key from the map queues that one
+    // key's exposure, so listing the keys here records none.
     $flags = $intempt->allFlags($context);
     echo 'allFlags   -> ' . count($flags) . ' key(s): '
-        . (implode(', ', array_keys($flags)) ?: '(none)') . PHP_EOL;
+        . (implode(', ', $flags->keys()) ?: '(none)') . PHP_EOL;
+
+    // --- experiments and personalizations ------------------------------
+    // Name what you render: with no names or groups every eligible experience
+    // is evaluated, and so exposed, on every call. [] means render your own.
+    $choices = $intempt->choose(
+        new ChooseContext(userId: $userId, sessionId: 'sample-session'),
+        names: ['homepage_hero'],
+    );
+    echo 'choose     -> ' . count($choices) . ' choice(s)' . PHP_EOL;
 
     $feedId = getenv('INTEMPT_FEED_ID');
     if ($feedId !== false && $feedId !== '') {

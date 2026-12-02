@@ -1,6 +1,108 @@
 # Changelog
 
-## 3.1.0 — unreleased
+## Unreleased (next major)
+
+### Changed — breaking
+
+- **`optOut()` discards the buffered events at once** (SDK-API-CONTRACT optOut). Before, they were
+  dropped only at send, so an `optIn()` before the next flush still sent events captured before the
+  `optOut()`. A batch already being sent is dropped by the send-time gate.
+- **Flags read the flag routes; `variation()` no longer reads experiments or
+  personalizations** (D20, F32). `variation()`, `variationDetail()` and the typed
+  calls read `POST …/flags/evaluate`, which records the exposure; with
+  `$disableExposure` they read `POST …/flags/all` for that one key, which records
+  nothing. `/optimization/choose-api` is never used for a flag, and there is no
+  fallback to it. A key that names an experiment or a personalization now returns
+  the default: read those with `choose()`.
+- **`allFlags()` returns a `FlagMap`, not an array.** It reads `POST …/flags/all`
+  and records nothing; the first read of each served key from the map
+  (`$flags['k']`, `get()`, `foreach`, `toArray()`, `json_encode`) queues one
+  `POST …/flags/expose` for that map. `isset()`, `has()`, `keys()` and
+  `count()` queue nothing. Code that used `array_keys($flags)` uses `$flags->keys()`.
+  The read never waits on the network: the queue is sent by `flush()`, `close()`,
+  the next `allFlags()` on the same client, and at exit by a shutdown hook that
+  under PHP-FPM calls `fastcgi_finish_request()` first, so the response is not
+  held (the app's shutdown functions run before it). Each send is bounded by
+  `flagTimeout`; a timeout or network error ends that pass and keeps the rest for
+  the next one, and what `close()` or exit still cannot send is logged as not
+  recorded.
+- **`jsonVariation()` takes and returns `mixed`, not `array`** (F30 #4, as Node,
+  Python and Swift). A served string, number or boolean is returned instead
+  of the default; an object is still an associative array. The value is typed
+  against the default as every read is: an array default asks for any JSON value
+  unless the server declares another `valueType`, a scalar default asks for that
+  scalar type, a `null` default accepts anything, and a flag that serves `null`
+  returns the default. Code that typed the result as `array` checks it.
+- **No flag call throws for a caller mistake** (S11). A key that is empty or does not
+  match `^[a-zA-Z0-9_-]+$` returns the default with `errorCode: FLAG_NOT_FOUND`; a
+  context with no usable identity returns it with `TARGETING_KEY_MISSING`; neither
+  sends a request, and each warns once per key. Both used to throw
+  `IntemptConfigException`. A closed client still throws.
+- **Flag reads time out after `flagTimeout`** (seconds, default 2), not `timeout`
+  (S11 #3).
+
+### Deprecated
+
+- **`waitForInitialization()`** does nothing (there is nothing to load); removed in the next major.
+
+### Added
+
+- **`choose($context, $names, $groups, $disableExposure)`** for experiments and
+  personalizations over `POST …/optimization/choose-api` (D13), returning
+  `list<Choice>` (`name`, `group`, `body`, and `experienceId`, `variantId`, `reason`
+  when the server sends them). A failed call returns `[]` and logs; a bad context or
+  name throws. Bounded by `flagTimeout` (D19). New `ChooseContext`.
+- **`FlagDetail` carries the answer** (F6): the server's `reason` passed through
+  unmapped (`targeted`, `not_targeted`, `not_in_rollout`, `off`, `killed`, ...),
+  `variationId`, `valueType`, `rule`, `variant`, and `errorCode` (`FLAG_NOT_FOUND`
+  on a 404, `TYPE_MISMATCH`, `TARGETING_KEY_MISSING`, `GENERAL`).
+- **Typed reads check the server's `valueType`** as well as the PHP type (F30): a
+  mismatch returns the default with `TYPE_MISMATCH`.
+- **`FlagsClient`**: the flag surface on its own transport, without the tracking
+  client (F33).
+- **`flagTimeout` option**, also accepted by `setConfig()`.
+- **`FlagsClient::flush()`** sends the queued flag exposures; `Intempt::flush()`
+  sends them as well as the event buffer.
+
+- **Flag stream and cache** (F15, the Node and Python contract): one
+  `GET …/flags/stream` per client; while it is connected an answer younger than 60 s
+  is served from memory, and a `flags_changed` event drops the changed keys at once (a
+  malformed event drops every entry). Reconnects with a backoff of 1 s doubling to
+  60 s; 45 s without a byte drops the connection. A failed read (timeout, network,
+  5xx, 429, unreadable answer) serves the last answer for up to 24 h with
+  `reason: 'cached'`; a 404 or an unserved flag forgets it. At most 10,000 entries per
+  client. PHP has no background thread: the stream moves when a flag read runs.
+  **Exposure counts change in long-running processes:** a repeat read answered from
+  memory sends no `/flags/evaluate`, so the server records no exposure for it (as in
+  Node).
+- **`flagStream` option** (fixed at construction): on by default for the CLI SAPI,
+  off under PHP-FPM, CGI and mod_php, where a client lives for one request and every
+  check asks the server.
+
+### Fixed
+
+- **The first flag read of a client is cached.** The stream opened during the
+  first read and was connected only after that read's `/flags/evaluate` answered,
+  and an answer fetched before the stream was open is never served as fresh, so
+  the second read asked the server again (Ro-bot flag-stream-cache-F11: 3
+  evaluates where 2 were expected). The first read now waits for the stream's
+  first connection before asking. A connection not open within 0.5 s, or refused,
+  is dropped for one immediate retry, waited for up to another 0.5 s; if that
+  fails too, the read asks as before (its answer is not served as fresh) and the
+  stream reconnects with its normal backoff. The whole wait never exceeds
+  `flagTimeout`, happens once per client, and later reconnects are never waited
+  for. The same in the Node and Java SDKs.
+- **A process forked with `pcntl_fork` no longer sends what it inherited.** The
+  child got the parent's queued flag exposures and buffered events, and sent them
+  from `flush()`, `close()` or its inherited shutdown hook while the parent sent
+  them too, so each was counted twice. The child now drops them on its first
+  queue, flush or exit (the parent sends them; nothing is reported dropped) and
+  sends only what it queues itself. It also opens its own HTTP connection instead
+  of writing on the parent's keep-alive one, and `close()` in the child no longer
+  closes the parent's flag stream connection. The fork is detected by a change of
+  process id, as PHP has no at-fork hook.
+
+## 3.1.0 — 2026-11-17
 
 ### Added
 
@@ -66,7 +168,7 @@
   `disableExposure: true` per call for pre-render/prefetch. Needs the
   audience-service change to take effect; an older backend ignores the field.
 
-## 2.1.0 — unreleased
+## 2.1.0 — 2026-11-12
 
 ### Changed
 
