@@ -15,5 +15,5 @@ namespace Intempt;
  */
 final class Version
 {
-    public const SDK = '3.1.0';
+    public const SDK = '4.0.0';
 }
