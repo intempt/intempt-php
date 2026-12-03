@@ -40,10 +40,10 @@ final class Intempt
     private readonly Flags $flags;
     private readonly Choose $choose;
 
-    /** @param array<string, mixed> $options */
-    public function __construct(array $options)
+    /** @param array<string, mixed>|string $options A config array, or a per-source token. */
+    public function __construct(array|string $options)
     {
-        $this->config = Config::resolve($options);
+        $this->config = Config::resolve(is_string($options) ? ['token' => $options] : $options);
         $this->transport = new Transport($this->config, $this->config->credentials);
         $this->delivery = new Delivery(
             $this->config->logger(),
