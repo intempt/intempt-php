@@ -17,7 +17,7 @@ final class Config
 
     /** Options fixed at construction because the curl handle is built once. */
     private const FIXED = [
-        'org', 'project', 'apiKey', 'sourceId', 'batch', 'keepAlive', 'flagStream',
+        'org', 'project', 'apiKey', 'token', 'sourceId', 'batch', 'keepAlive', 'flagStream',
         // The delivery policy holds it from construction, the same as the buffer.
         'onDeliveryFailure',
     ];
@@ -33,7 +33,7 @@ final class Config
          * printed the secret in full. Holding only the encoded form removes the
          * one leak the SDK actually controls.
          */
-        public readonly ApiKeyCredentials $credentials,
+        public readonly Credentials $credentials,
         public readonly string $host = self::DEFAULT_HOST,
         public readonly ?int $port = null,
         public readonly string $scheme = 'https',
@@ -91,11 +91,27 @@ final class Config
      */
     public static function resolve(array $options): self
     {
-        foreach (['org', 'project', 'apiKey'] as $name) {
-            $value = $options[$name] ?? null;
-            if (!is_string($value) || trim($value) === '') {
-                throw new IntemptConfigException(sprintf('Intempt: "%s" is required', $name));
+        if (array_key_exists('token', $options) && array_key_exists('apiKey', $options)) {
+            throw new IntemptConfigException('Intempt: pass either "token" or "apiKey", not both');
+        }
+
+        if (array_key_exists('token', $options)) {
+            $token = $options['token'];
+            if (!is_string($token)) {
+                throw new IntemptConfigException('Intempt: "token" must be a string');
             }
+            $credentials = new SourceTokenCredentials($token);
+            $options['org'] = $credentials->org();
+            $options['project'] = $credentials->project();
+            $options['sourceId'] = $credentials->source();
+        } else {
+            foreach (['org', 'project', 'apiKey'] as $name) {
+                $value = $options[$name] ?? null;
+                if (!is_string($value) || trim($value) === '') {
+                    throw new IntemptConfigException(sprintf('Intempt: "%s" is required', $name));
+                }
+            }
+            $credentials = new ApiKeyCredentials($options['apiKey']);
         }
 
         $sourceId = $options['sourceId'] ?? null;
@@ -167,7 +183,7 @@ final class Config
         return new self(
             org: $options['org'],
             project: $options['project'],
-            credentials: new ApiKeyCredentials($options['apiKey']),
+            credentials: $credentials,
             host: $host,
             port: $port,
             scheme: $scheme,

@@ -20,10 +20,10 @@ final class FlagsClient
     private readonly Flags $flags;
     private bool $closed = false;
 
-    /** @param array<string, mixed> $options */
-    public function __construct(array $options)
+    /** @param array<string, mixed>|string $options A config array, or a per-source token. */
+    public function __construct(array|string $options)
     {
-        $this->config = Config::resolve($options);
+        $this->config = Config::resolve(is_string($options) ? ['token' => $options] : $options);
         $this->transport = new Transport($this->config, $this->config->credentials);
         $this->flags = new Flags($this->transport, fn (): Config => $this->config);
     }
