@@ -23,10 +23,7 @@ final class FlagsClientTest extends TestCase
     private function flags(array $overrides = []): FlagsClient
     {
         return new FlagsClient(array_merge([
-            'org' => self::ORG,
-            'project' => self::PROJECT,
-            'apiKey' => self::API_KEY,
-            'sourceId' => self::SOURCE,
+            'token' => self::TOKEN,
             'host' => self::server()->host(),
             'scheme' => 'http',
             'logger' => $this->logger,
@@ -41,43 +38,40 @@ final class FlagsClientTest extends TestCase
     /** @return list<string> */
     private function routes(): array
     {
-        $prefix = sprintf('/v1/%s/projects/%s', self::ORG, self::PROJECT);
+        return array_map(static fn (array $r): string => $r['path'], self::server()->requests());
+    }
 
-        return array_map(
-            static fn (array $r): string => substr($r['path'], strlen($prefix)),
-            self::server()->requests()
-        );
+    private function answer(string $flags): void
+    {
+        self::server()->expect(200, '{"choices":[],"flags":' . $flags . '}');
     }
 
     public function testEveryMethodReachesTheFlagModule(): void
     {
         $client = $this->flags();
-        self::server()->expect(200, '{"key":"k","value":"v"}');
-        self::assertSame('v', $client->variation('k', $this->context(), 'd'));
-        self::server()->expect(200, '{"key":"k","value":"v","reason":"targeted"}');
-        self::assertSame('targeted', $client->variationDetail('k', $this->context(), 'd')->reason);
-        self::server()->expect(200, '{"key":"k","value":true}');
-        self::assertTrue($client->boolVariation('k', $this->context(), false));
-        self::server()->expect(200, '{"key":"k","value":"s"}');
-        self::assertSame('s', $client->stringVariation('k', $this->context(), 'd'));
-        self::server()->expect(200, '{"key":"k","value":4}');
-        self::assertSame(4, $client->numberVariation('k', $this->context(), 0));
-        self::server()->expect(200, '{"key":"k","value":{"a":1}}');
-        self::assertSame(['a' => 1], $client->jsonVariation('k', $this->context(), []));
-        self::server()->expect(200, '{"flags":[{"key":"k","value":"v","variationId":2}]}');
+        $this->answer('{"k":{"value":"v","valueType":"string","variationId":2}}');
         self::assertSame(['k'], $client->allFlags($this->context())->keys());
-        self::server()->expect(200, '{"flags":[{"key":"k","value":"x"}]}');
+        $this->answer('{"k":{"value":"v","valueType":"string","variationId":1}}');
+        self::assertSame('v', $client->variation('k', $this->context(), 'd'));
+        $this->answer('{"k":{"value":"v","valueType":"string","variationId":1}}');
+        self::assertSame('v', $client->variationDetail('k', $this->context(), 'd')->value);
+        $this->answer('{"k":{"value":true,"valueType":"boolean","variationId":1}}');
+        self::assertTrue($client->boolVariation('k', $this->context(), false));
+        $this->answer('{"k":{"value":"s","valueType":"string","variationId":1}}');
+        self::assertSame('s', $client->stringVariation('k', $this->context(), 'd'));
+        $this->answer('{"k":{"value":4,"valueType":"number","variationId":1}}');
+        self::assertSame(4, $client->numberVariation('k', $this->context(), 0));
+        $this->answer('{"k":{"value":{"a":1},"valueType":"json","variationId":1}}');
+        self::assertSame(['a' => 1], $client->jsonVariation('k', $this->context(), []));
+        $this->answer('{"k":{"value":"x","valueType":"string","variationId":2}}');
         self::assertSame('x', $client->variation('k', $this->context(), 'd', disableExposure: true));
 
-        self::assertSame(
-            array_merge(array_fill(0, 6, '/flags/evaluate'), ['/flags/all', '/flags/all']),
-            $this->routes()
-        );
+        self::assertSame(array_fill(0, 8, '/v1/choose'), $this->routes());
     }
 
     public function testJsonVariationReturnsAJsonScalar(): void
     {
-        self::server()->expect(200, '{"key":"k","value":"plain","valueType":"json"}');
+        $this->answer('{"k":{"value":"plain","valueType":"json","variationId":1}}');
 
         self::assertSame('plain', $this->flags()->jsonVariation('k', $this->context(), ['d' => 1]));
     }
@@ -85,24 +79,25 @@ final class FlagsClientTest extends TestCase
     public function testFlushAndCloseSendTheQueuedExposures(): void
     {
         $client = $this->flags();
-        self::server()->expect(200, '{"flags":[{"key":"a","value":1,"variationId":2},{"key":"b","value":2,"variationId":3}]}');
+        $this->answer('{"a":{"value":1,"valueType":"number","variationId":2},"b":{"value":2,"valueType":"number","variationId":3}}');
         $flags = $client->allFlags(new FlagContext(userId: 'u-1', sessionId: 's-1'));
         $flags['a'];
-        self::assertSame(['/flags/all'], $this->routes());
+        self::assertSame(['/v1/choose'], $this->routes());
 
         $client->flush();
-        self::assertSame(['/flags/all', '/flags/expose'], $this->routes());
+        self::assertSame(['/v1/choose', '/v1/expose'], $this->routes());
         self::assertSame('s-1', self::server()->requests()[1]['body']['sessionId']);
+        self::assertSame([['key' => 'a', 'variationId' => 2]], self::server()->requests()[1]['body']['exposures']);
 
         $flags['b'];
         $client->close();
-        self::assertSame(['/flags/all', '/flags/expose', '/flags/expose'], $this->routes());
-        self::assertSame('b', self::server()->requests()[2]['body']['key']);
+        self::assertSame(['/v1/choose', '/v1/expose', '/v1/expose'], $this->routes());
+        self::assertSame([['key' => 'b', 'variationId' => 3]], self::server()->requests()[2]['body']['exposures']);
     }
 
     public function testItUsesTheFlagTimeout(): void
     {
-        self::server()->expect(200, '{"key":"k","value":"late"}', delayMs: 1_500);
+        self::server()->expect(200, '{"choices":[],"flags":{"k":{"value":"late","variationId":1}}}', delayMs: 1_500);
 
         $started = microtime(true);
         self::assertSame('d', $this->flags(['flagTimeout' => 0.2])->variation('k', $this->context(), 'd'));
@@ -159,20 +154,20 @@ final class FlagsClientTest extends TestCase
 
     public function testAMapReadAfterTheFlagsClientClosesSendsNoExposure(): void
     {
-        self::server()->expect(200, '{"flags":[{"key":"k","value":"v","variationId":2}]}');
+        $this->answer('{"k":{"value":"v","valueType":"string","variationId":2}}');
         $client = $this->flags();
         $flags = $client->allFlags($this->context());
         $client->close();
 
         self::assertSame('v', $flags['k']);
-        self::assertSame(['/flags/all'], $this->routes());
+        self::assertSame(['/v1/choose'], $this->routes());
         self::assertSame([], $this->logger->calls['warning']);
     }
 
     public function testIntemptAliasesTheWireVersion(): void
     {
         self::assertSame(\Intempt\Version::SDK, Intempt::VERSION);
-        self::server()->expect(200, '{"key":"k","value":"v"}');
+        $this->answer('{"k":{"value":"v","variationId":1}}');
         $this->flags()->variation('k', $this->context(), 'd');
 
         self::assertSame('intempt-php/' . Intempt::VERSION, self::server()->requests()[0]['headers']['x-intempt-lib']);

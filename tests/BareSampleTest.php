@@ -24,10 +24,7 @@ final class BareSampleTest extends TestCase
     {
         $env = $overrides + [
             'PATH' => getenv('PATH') ?: '/usr/bin:/bin',
-            'INTEMPT_ORG' => self::ORG,
-            'INTEMPT_PROJECT' => self::PROJECT,
-            'INTEMPT_API_KEY' => self::API_KEY,
-            'INTEMPT_SOURCE_ID' => self::SOURCE,
+            'INTEMPT_SOURCE_TOKEN' => self::TOKEN,
             'INTEMPT_USER_ID' => self::USER,
             'INTEMPT_HOST' => self::server()->host(),
             'INTEMPT_SCHEME' => 'http',
@@ -93,7 +90,7 @@ final class BareSampleTest extends TestCase
         $requests = self::server()->requests();
         self::assertNotEmpty($requests);
         foreach ($requests as $request) {
-            self::assertStringStartsWith('Basic ', $request['headers']['authorization']);
+            self::assertSame('Source ' . self::TOKEN, $request['headers']['authorization']);
             self::assertStringStartsWith('intempt-php/', $request['headers']['x-intempt-lib']);
         }
     }
@@ -113,35 +110,18 @@ final class BareSampleTest extends TestCase
         }
     }
 
-    public function testTheSourceIdKeepsAllNineteenDigits(): void
-    {
-        self::server()->expectMany(20, 200, '{}');
-
-        $this->runSample();
-
-        $blob = '';
-        foreach (self::server()->requests() as $request) {
-            $blob .= $request['path'];
-        }
-        self::assertStringContainsString(
-            self::SOURCE,
-            $blob,
-            'a numeric round trip would have dropped the last digits'
-        );
-    }
-
     public function testMissingEnvironmentExitsTwoAndSaysWhatIsMissing(): void
     {
-        $result = $this->runSample(['INTEMPT_API_KEY' => '']);
+        $result = $this->runSample(['INTEMPT_SOURCE_TOKEN' => '']);
 
         self::assertSame(2, $result['status']);
-        self::assertStringContainsString('INTEMPT_API_KEY', $result['stderr']);
+        self::assertStringContainsString('INTEMPT_SOURCE_TOKEN', $result['stderr']);
         self::assertSame([], self::server()->requests(), 'nothing may be sent without a credential');
     }
 
     public function testABadArgumentExitsTwoRatherThanOne(): void
     {
-        $result = $this->runSample(['INTEMPT_ORG' => '   ']);
+        $result = $this->runSample(['INTEMPT_SOURCE_TOKEN' => 'not-a-token']);
 
         self::assertSame(2, $result['status']);
         self::assertStringContainsString('bad arguments', $result['stderr']);

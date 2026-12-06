@@ -10,91 +10,29 @@ declare(strict_types=1);
 namespace Intempt;
 
 /**
- * A per-source client token, sent as `Authorization: Source <token>` and masked like an API key.
+ * The per-source short token (24 chars of lowercase Crockford base32, C-7.2b), sent as
+ * `Authorization: Source <token>` and masked in every dump.
  *
- * The token is a signed JWT-like `<header>.<payload>.<signature>`. Only the payload is read, to
- * learn org/project/source for URL building. The signature is not checked: the server verifies it
- * on every request, and an SDK holding no key could not anyway.
- *
- * Held in a WeakMap for the same reason as ApiKeyCredentials: var_export() walks private properties.
+ * Held in a WeakMap, not on the object: var_export() walks private properties, a WeakMap entry is
+ * out of reach of every reflection-based printer and is collected with the object.
  */
 final class SourceTokenCredentials implements Credentials
 {
-    private static ?\WeakMap $headers = null;
+    private const PATTERN = '/^[0-9a-hjkmnp-tv-z]{24}\z/';
 
-    /** @var array{org: string, project: string, source: string} */
-    private readonly array $claims;
+    private static ?\WeakMap $headers = null;
 
     public function __construct(string $token)
     {
-        $this->claims = self::parseClaims($token);
-        self::$headers ??= new \WeakMap();
-        self::$headers[$this] = 'Source ' . trim($token);
-    }
-
-    /**
-     * @return array{org: string, project: string, source: string}
-     */
-    public static function parseClaims(string $token): array
-    {
         $token = trim($token);
-        if ($token === '') {
-            throw new IntemptConfigException('Source token cannot be empty');
-        }
-        $segments = explode('.', $token);
-        if (count($segments) !== 3 || in_array('', $segments, true)) {
+        if (preg_match(self::PATTERN, $token) !== 1) {
             throw new IntemptConfigException(
-                'Malformed source token: expected <header>.<payload>.<signature>'
+                'Intempt: "token" must be the 24-character source token created with the source '
+                . '(lowercase letters and digits, no dots)'
             );
         }
-
-        $payload = self::decodePayload($segments[1]);
-        $claims = [];
-        foreach (['org', 'project', 'source'] as $name) {
-            $raw = $payload[$name] ?? null;
-            // JSON_BIGINT_AS_STRING keeps a 64-bit source id exact; an int claim is stringified, never kept numeric.
-            $value = is_int($raw) ? (string) $raw : $raw;
-            if (!is_string($value) || trim($value) === '') {
-                throw new IntemptConfigException(
-                    sprintf('Malformed source token: claim "%s" is missing', $name)
-                );
-            }
-            $claims[$name] = $value;
-        }
-
-        return $claims;
-    }
-
-    /** @return array<mixed> */
-    private static function decodePayload(string $segment): array
-    {
-        $base64 = strtr($segment, '-_', '+/');
-        $base64 .= str_repeat('=', (4 - strlen($base64) % 4) % 4);
-        $json = base64_decode($base64, true);
-        $payload = $json === false ? null : json_decode($json, true, 512, JSON_BIGINT_AS_STRING);
-        if ($json === false || json_last_error() !== JSON_ERROR_NONE) {
-            throw new IntemptConfigException('Malformed source token: payload is not base64url JSON');
-        }
-        if (!is_array($payload)) {
-            throw new IntemptConfigException('Malformed source token: payload is not an object');
-        }
-
-        return $payload;
-    }
-
-    public function org(): string
-    {
-        return $this->claims['org'];
-    }
-
-    public function project(): string
-    {
-        return $this->claims['project'];
-    }
-
-    public function source(): string
-    {
-        return $this->claims['source'];
+        self::$headers ??= new \WeakMap();
+        self::$headers[$this] = 'Source ' . $token;
     }
 
     public function authorizationHeader(): string
@@ -106,12 +44,12 @@ final class SourceTokenCredentials implements Credentials
     /** @return array<string, string> */
     public function __debugInfo(): array
     {
-        return ['source' => $this->claims['source'], 'token' => '<redacted>'];
+        return ['token' => '<redacted>'];
     }
 
     public function __toString(): string
     {
-        return sprintf('SourceTokenCredentials(source=%s, token=<redacted>)', $this->claims['source']);
+        return 'SourceTokenCredentials(token=<redacted>)';
     }
 
     public function __serialize(): array

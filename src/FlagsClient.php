@@ -18,6 +18,7 @@ final class FlagsClient
     private Config $config;
     private readonly Transport $transport;
     private readonly Flags $flags;
+    private readonly Exposures $exposures;
     private bool $closed = false;
 
     /** @param array<string, mixed>|string $options A config array, or a per-source token. */
@@ -25,7 +26,8 @@ final class FlagsClient
     {
         $this->config = Config::resolve(is_string($options) ? ['token' => $options] : $options);
         $this->transport = new Transport($this->config, $this->config->credentials);
-        $this->flags = new Flags($this->transport, fn (): Config => $this->config);
+        $this->exposures = new Exposures($this->transport, fn (): Config => $this->config);
+        $this->flags = new Flags($this->transport, fn (): Config => $this->config, $this->exposures);
     }
 
     public function variation(string $key, FlagContext $context, mixed $defaultValue, bool $disableExposure = false): mixed
@@ -87,13 +89,13 @@ final class FlagsClient
     /** Sends the flag exposures that allFlags() maps have queued; close() and exit send them too. */
     public function flush(): void
     {
-        $this->flags->flush();
+        $this->exposures->flush();
     }
 
     public function close(): void
     {
         $this->closed = true;
-        $this->flags->close();
+        $this->exposures->close();
         $this->transport->close();
     }
 

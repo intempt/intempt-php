@@ -13,7 +13,7 @@ namespace Intempt;
  * Who choose() serves. Not FlagContext: choose-api also spends `sessionId` on once_per_visit, and
  * the flag module stays free of choose().
  *
- * `profileId` pairs with the client's sourceId. When both ids are sent the service buckets on the
+ * When both ids are sent the service buckets on the
  * profile and never reads the userId, so pass one identifier and hold it constant.
  */
 final class ChooseContext

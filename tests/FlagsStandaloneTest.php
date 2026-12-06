@@ -23,6 +23,8 @@ final class FlagsStandaloneTest extends TestCase
         'Choose', 'Choice', 'ChooseContext',
     ];
 
+    private const CHOOSE = '{"choices":[],"flags":{"new_checkout":{"value":true,"valueType":"boolean","variationId":11}}}';
+
     private const CHILD = <<<'PHP'
         <?php
         declare(strict_types=1);
@@ -34,8 +36,7 @@ final class FlagsStandaloneTest extends TestCase
             }
         });
         $flags = new Intempt\FlagsClient([
-            'org' => 'acme', 'project' => 'web', 'apiKey' => 'pfx0123456789abcdef.sec0123456789abcdef',
-            'host' => $host, 'scheme' => 'http', 'sourceId' => '1841503112918048768',
+            'token' => 'abcdefghjkmnpqrstvwxyz01', 'host' => $host, 'scheme' => 'http',
         ]);
         $context = new Intempt\FlagContext(userId: 'u-1');
         $value = $flags->boolVariation('new_checkout', $context, false);
@@ -83,12 +84,15 @@ final class FlagsStandaloneTest extends TestCase
         self::assertSame([], array_intersect(self::TRACKING, $left));
         self::assertContains('Flags', $left);
         self::assertContains('FlagsClient', $left);
+        self::assertContains('Exposures', $left);
     }
 
     public function testLoadsAndServesAFlagAndReportsAnExposure(): void
     {
-        self::server()->expect(200, '{"key":"new_checkout","value":true,"valueType":"boolean","variationId":11}');
-        self::server()->expect(200, '{"flags":[{"key":"new_checkout","value":true,"variationId":11}]}');
+        self::server()->expect(200, self::CHOOSE);
+        self::server()->expect(202, '');
+        self::server()->expect(200, self::CHOOSE);
+        self::server()->expect(202, '');
         self::server()->expect(202, '');
 
         $command = sprintf(
@@ -105,13 +109,11 @@ final class FlagsStandaloneTest extends TestCase
         self::assertTrue($result['value']);
         self::assertTrue($result['read']);
         self::assertSame(
-            ['/flags/evaluate', '/flags/all', '/flags/expose'],
-            array_map(
-                static fn (array $r): string => substr($r['path'], strlen('/v1/acme/projects/web')),
-                self::server()->requests()
-            )
+            ['/v1/choose', '/v1/expose', '/v1/choose', '/v1/expose'],
+            array_column(self::server()->requests(), 'path')
         );
         self::assertContains('Intempt\\Flags', $result['loaded']);
         self::assertContains('Intempt\\FlagsClient', $result['loaded']);
+        self::assertContains('Intempt\\Exposures', $result['loaded']);
     }
 }

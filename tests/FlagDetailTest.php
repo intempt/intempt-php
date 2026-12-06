@@ -23,7 +23,9 @@ final class FlagDetailTest extends TestCase
     /** @param array<string, mixed> $flag */
     private function expectFlag(array $flag): void
     {
-        self::server()->expect(200, json_encode($flag, JSON_THROW_ON_ERROR));
+        $key = $flag['key'] ?? 'k';
+        unset($flag['key']);
+        self::server()->expect(200, json_encode(['flags' => [$key => $flag]], JSON_THROW_ON_ERROR));
     }
 
     // -- F6: the answer fields -----------------------------------------------
@@ -110,12 +112,12 @@ final class FlagDetailTest extends TestCase
         self::assertNull($detail->errorCode);
     }
 
-    public function testADisableExposureReadCarriesTheSameFieldsFromFlagsAll(): void
+    public function testADisableExposureReadCarriesTheSameFields(): void
     {
-        self::server()->expect(200, json_encode(['flags' => [[
+        $this->expectFlag([
             'key' => 'k', 'value' => 'blue', 'variationId' => 7, 'valueType' => 'string',
             'reason' => 'targeted', 'rule' => 1, 'variant' => 'b',
-        ]]], JSON_THROW_ON_ERROR));
+        ]);
         $detail = $this->client()->variationDetail('k', $this->context(), 'd', disableExposure: true);
 
         self::assertSame('blue', $detail->value);
@@ -126,10 +128,10 @@ final class FlagDetailTest extends TestCase
         self::assertSame('b', $detail->variant);
     }
 
-    public function testADisableExposureReadWhoseKeyIsAbsentIsFlagNotFound(): void
+    public function testAKeyAbsentFromTheFlagsMapIsFlagNotFound(): void
     {
-        self::server()->expect(200, '{"flags":[{"key":"other","value":1}]}');
-        $detail = $this->client()->variationDetail('k', $this->context(), 'd', disableExposure: true);
+        self::server()->expect(200, '{"flags":{"other":{"value":1}}}');
+        $detail = $this->client()->variationDetail('k', $this->context(), 'd');
 
         self::assertSame('d', $detail->value);
         self::assertSame('error', $detail->reason);
@@ -137,16 +139,17 @@ final class FlagDetailTest extends TestCase
         self::assertNull($detail->error);
     }
 
-    public function testA404IsFlagNotFoundAndCarriesTheError(): void
+    public function testA404IsGeneralAndCarriesTheError(): void
     {
-        self::server()->expect(404, '{"message":"Flag not found"}');
+        self::server()->expect(404, '{"message":"not found"}');
         $detail = $this->client()->variationDetail('gone', $this->context(), 'd');
 
         self::assertSame('d', $detail->value);
         self::assertSame('error', $detail->reason);
-        self::assertSame('FLAG_NOT_FOUND', $detail->errorCode);
+        self::assertSame('GENERAL', $detail->errorCode);
         self::assertNotNull($detail->error);
         self::assertSame(404, $detail->error->status);
+        self::assertSame('bad_request', $detail->error->kind);
     }
 
     public function testA500IsGeneral(): void

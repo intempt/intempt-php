@@ -30,7 +30,7 @@ final class ClientTest extends TestCase
         self::assertSame('application/json', $request['headers']['content-type']);
         self::assertStringStartsWith('intempt-php/', $request['headers']['x-intempt-lib']);
 
-        $expected = 'Basic ' . base64_encode('pfx0123456789abcdef:sec0123456789abcdef');
+        $expected = 'Source ' . self::TOKEN;
         self::assertSame($expected, $request['headers']['authorization']);
 
         $item = $request['body']['track'][0];
@@ -38,15 +38,6 @@ final class ClientTest extends TestCase
         self::assertSame('u1', $item['payload'][0]['userId']);
         self::assertSame(['total' => 99.99], $item['payload'][0]['data']);
         self::assertNotEmpty($item['payload'][0]['eventId']);
-    }
-
-    public function testUsesTheSourcelessPathWithoutASourceId(): void
-    {
-        $this->client(['sourceId' => null])->track('purchase', ['userId' => 'u1']);
-        self::assertSame(
-            sprintf('/v1/%s/projects/%s/track', self::ORG, self::PROJECT),
-            self::server()->requests()[0]['path']
-        );
     }
 
     public function testRequiresAnIdentifier(): void
@@ -298,20 +289,12 @@ final class ClientTest extends TestCase
         $this->client()->consent->grant(['category' => 'marketing']);
     }
 
-    public function testProfileIdConsentRequiresASourceId(): void
+    public function testConsentBodyCarriesNoSourceId(): void
     {
-        $this->expectException(IntemptConfigException::class);
-        $this->expectExceptionMessage('sourceId must be configured');
-        $this->client(['sourceId' => null])->consent->grant(['profileId' => 'p1']);
-    }
-
-    public function testSourceIdIsSentAsAString(): void
-    {
-        // (int) would round the last digits and address another source.
         $this->client()->consent->grant(['profileId' => 'p1']);
-        $sourceId = self::server()->requests()[0]['body']['sourceId'];
-        self::assertSame(self::SOURCE, $sourceId);
-        self::assertIsString($sourceId);
+        $request = self::server()->requests()[0];
+        self::assertSame('/v1/consents/data', $request['path']);
+        self::assertArrayNotHasKey('sourceId', $request['body']);
     }
 
     // -- recommend --------------------------------------------------------
@@ -501,8 +484,8 @@ final class ClientTest extends TestCase
         self::server()->expect(500, 'boom');
         $this->client()->track('purchase', ['userId' => 'u1']);
 
-        $secret = 'sec0123456789abcdef';
-        $basic = base64_encode('pfx0123456789abcdef:sec0123456789abcdef');
+        $secret = self::TOKEN;
+        $basic = 'Source ' . self::TOKEN;
         $views = [];
         foreach (['debug', 'info', 'warning', 'error'] as $level) {
             $views[] = json_encode($this->logger->calls[$level]);
@@ -517,11 +500,8 @@ final class ClientTest extends TestCase
 
     public function testTheConfigSnapshotDoesNotCarryTheRawKey(): void
     {
-        // Config used to expose `public readonly string $apiKey`, so print_r()
-        // of a client's config printed the secret in full. It now holds only
-        // the encoded credential, which is the one leak the SDK controls.
         $dump = print_r($this->client()->config(), true);
-        self::assertStringNotContainsString('sec0123456789abcdef', $dump);
+        self::assertStringNotContainsString(self::TOKEN, $dump);
         self::assertStringContainsString('redacted', $dump);
     }
 
@@ -529,7 +509,7 @@ final class ClientTest extends TestCase
     {
         $credentials = $this->client()->config()->credentials;
         foreach ([print_r($credentials, true), (string) $credentials, var_export($credentials, true)] as $view) {
-            self::assertStringNotContainsString('sec0123456789abcdef', $view);
+            self::assertStringNotContainsString(self::TOKEN, $view);
         }
     }
 
@@ -547,7 +527,7 @@ final class ClientTest extends TestCase
      * getTraceAsString() and print_r() of the exception object.
      *
      * That is not something an SDK can fix from inside: the caller's own
-     * `new Intempt(['apiKey' => ...])` frame carries it. This test documents the
+     * `new Intempt(['token' => ...])` frame carries it. This test documents the
      * exposure and proves the recommended setting removes it, so the README can
      * state the mitigation as fact rather than as folklore.
      */

@@ -1,0 +1,210 @@
+<?php
+
+/**
+ * Copyright 2026 Intempt Technologies
+ * Licensed under the Apache License, Version 2.0.
+ */
+
+declare(strict_types=1);
+
+namespace Intempt;
+
+/**
+ * Exposures recorded when code reads a variant or flag value, sent as batched `POST /v1/expose`
+ * (C-5.7: 1..100 items per request, one visitor per request).
+ *
+ * A read never waits on the network (Beso 2026-11-27): the queue is sent by flush(), close(), and
+ * at exit by a shutdown hook that under PHP-FPM calls `fastcgi_finish_request()` first, so the
+ * response is not held. A lost exposure costs one data point, never a value or a throw. Imports
+ * only the shared core, so FlagsClient stays free of the tracking modules (F33).
+ *
+ * @internal Reached through Intempt, FlagsClient, Flags and Choice.
+ */
+final class Exposures
+{
+    public const MAX_BATCH = 100;
+
+    private const UNREACHABLE = ['timeout', 'network'];
+
+    /** @var array<int, self> */
+    private static array $pending = [];
+    private static bool $hooked = false;
+
+    /** @var array<string, array{who: array<string, mixed>, items: list<array<string, mixed>>}> */
+    private array $groups = [];
+    private bool $sending = false;
+    private bool $closed = false;
+    private bool $warned = false;
+    private readonly ?\Closure $finishRequest;
+    private readonly \Closure $pid;
+    private int $owner;
+
+    /**
+     * @param \Closure(): Config $config
+     * @param (\Closure(): int)|null $pid
+     */
+    public function __construct(
+        private readonly Transport $transport,
+        private readonly \Closure $config,
+        ?\Closure $finishRequest = null,
+        ?\Closure $pid = null,
+    ) {
+        $this->pid = $pid ?? static fn (): int => (int) getmypid();
+        $this->owner = ($this->pid)();
+        $this->finishRequest = $finishRequest
+            ?? (function_exists('fastcgi_finish_request') ? fastcgi_finish_request(...) : null);
+    }
+
+    /**
+     * @param array{identification: array<string, string>, sessionId?: string|null} $who
+     * @param array<string, mixed> $item `{experienceId, variantId}` or `{key, variationId}`
+     */
+    public function add(array $who, array $item): void
+    {
+        if ($this->closed) {
+            return;
+        }
+        $this->adoptAfterFork();
+        $id = json_encode([$who['identification'], $who['sessionId'] ?? null], JSON_THROW_ON_ERROR);
+        $this->groups[$id] ??= ['who' => $who, 'items' => []];
+        $this->groups[$id]['items'][] = $item;
+        self::$pending[spl_object_id($this)] = $this;
+        $this->hook();
+    }
+
+    public function flush(): void
+    {
+        $this->adoptAfterFork();
+        if ($this->sending) {
+            return;
+        }
+        $this->sending = true;
+        try {
+            foreach (array_keys($this->groups) as $id) {
+                if (!$this->sendGroup($id)) {
+                    break;
+                }
+            }
+        } finally {
+            $this->sending = false;
+            if ($this->groups === []) {
+                unset(self::$pending[spl_object_id($this)]);
+            }
+        }
+    }
+
+    public function shutdown(): void
+    {
+        $this->adoptAfterFork();
+        if ($this->groups === []) {
+            return;
+        }
+        if ($this->finishRequest !== null) {
+            ($this->finishRequest)();
+        }
+        $this->settle();
+    }
+
+    public function close(): void
+    {
+        $this->settle();
+        $this->closed = true;
+    }
+
+    private function settle(): void
+    {
+        $this->flush();
+        $left = 0;
+        foreach ($this->groups as $group) {
+            $left += count($group['items']);
+        }
+        if ($left === 0) {
+            return;
+        }
+        $this->groups = [];
+        unset(self::$pending[spl_object_id($this)]);
+        ($this->config)()->logger()->warning(sprintf(
+            '[intempt] %d exposure(s) were not recorded: the service was unreachable',
+            $left
+        ));
+    }
+
+    /** False when the service could not be reached: the rest stays queued for the next pass. */
+    private function sendGroup(string $id): bool
+    {
+        $group = $this->groups[$id];
+        while ($group['items'] !== []) {
+            $chunk = array_slice($group['items'], 0, self::MAX_BATCH);
+            try {
+                $this->transport->post(
+                    ($this->config)()->route('expose'),
+                    Validate::compact($group['who'] + ['exposures' => $chunk]),
+                    ($this->config)()->flagTimeout
+                );
+            } catch (\Throwable $e) {
+                $unreachable = $this->failed($e);
+                if ($unreachable) {
+                    $this->groups[$id]['items'] = $group['items'];
+
+                    return false;
+                }
+            }
+            $group['items'] = array_slice($group['items'], count($chunk));
+        }
+        unset($this->groups[$id]);
+
+        return true;
+    }
+
+    private function failed(\Throwable $e): bool
+    {
+        $status = $e instanceof IntemptApiException ? $e->status : null;
+        $kind = match (true) {
+            $status === null && $e instanceof IntemptApiException && $e->timedOut => 'timeout',
+            $status === null => 'network',
+            $status === 401 || $status === 403 => 'auth',
+            default => 'server',
+        };
+        if (!$this->warned) {
+            $this->warned = true;
+            ($this->config)()->logger()->warning(sprintf(
+                '[intempt] exposures were not recorded (%s%s); further failures are not logged',
+                $kind,
+                $status === null ? '' : ' ' . $status
+            ));
+        }
+
+        return in_array($kind, self::UNREACHABLE, true);
+    }
+
+    private function hook(): void
+    {
+        if (self::$hooked) {
+            return;
+        }
+        self::$hooked = true;
+        // Registered from inside a shutdown function so it runs after the application's own.
+        register_shutdown_function(static function (): void {
+            register_shutdown_function(static function (): void {
+                foreach (self::$pending as $exposures) {
+                    try {
+                        $exposures->shutdown();
+                    } catch (\Throwable) {
+                    }
+                }
+            });
+        });
+    }
+
+    /** A forked child must not send the parent's queue a second time. */
+    private function adoptAfterFork(): void
+    {
+        $pid = ($this->pid)();
+        if ($pid === $this->owner) {
+            return;
+        }
+        $this->owner = $pid;
+        $this->groups = [];
+        unset(self::$pending[spl_object_id($this)]);
+    }
+}

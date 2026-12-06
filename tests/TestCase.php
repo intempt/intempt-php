@@ -21,11 +21,8 @@ use PHPUnit\Framework\TestCase as BaseTestCase;
 
 abstract class TestCase extends BaseTestCase
 {
-    public const ORG = 'acme';
-    public const PROJECT = 'web';
-    /** A real 19-digit snowflake, past 2**53. Proves no numeric coercion. */
-    public const SOURCE = '1841503112918048768';
-    public const API_KEY = 'pfx0123456789abcdef.sec0123456789abcdef';
+    /** 24 chars of lowercase Crockford base32: the only credential the SDK accepts. */
+    public const TOKEN = 'abcdefghjkmnpqrstvwxyz01';
 
     protected static ?FakeServer $server = null;
     protected RecordingLogger $logger;
@@ -73,10 +70,7 @@ abstract class TestCase extends BaseTestCase
     protected function client(array $overrides = []): Intempt
     {
         $client = new Intempt(array_merge([
-            'org' => self::ORG,
-            'project' => self::PROJECT,
-            'apiKey' => self::API_KEY,
-            'sourceId' => self::SOURCE,
+            'token' => self::TOKEN,
             'host' => self::server()->host(),
             'scheme' => 'http',
             'logger' => $this->logger,
@@ -101,6 +95,6 @@ abstract class TestCase extends BaseTestCase
 
     protected function trackPath(): string
     {
-        return sprintf('/v1/%s/projects/%s/sources/%s/track', self::ORG, self::PROJECT, self::SOURCE);
+        return '/v1/track';
     }
 }

@@ -165,37 +165,6 @@ final class Transport
         }
     }
 
-    /**
-     * The `/flags/stream` connection, non-blocking: nothing moves until the handle is pumped.
-     *
-     * @param \Closure(): void $onOpen
-     * @param \Closure(string, string): void $onMessage
-     * @param \Closure(): void $onClose
-     * @param (\Closure(): float)|null $clock seconds
-     */
-    public function openStream(
-        string $path,
-        \Closure $onOpen,
-        \Closure $onMessage,
-        \Closure $onClose,
-        ?\Closure $clock = null,
-    ): StreamHandle {
-        return new SseStream(
-            $this->config->baseUrl() . $path,
-            [
-                'Accept: text/event-stream',
-                'Cache-Control: no-cache',
-                'Authorization: ' . $this->credentials->authorizationHeader(),
-                'X-Intempt-Lib: intempt-php/' . Version::SDK,
-            ],
-            $this->config->logger(),
-            $onOpen,
-            $onMessage,
-            $onClose,
-            $clock ?? static fn (): float => microtime(true),
-        );
-    }
-
     public function close(): void
     {
         $this->closed = true;

@@ -5,7 +5,7 @@
  *
  * The unit suite proves the SDK sends what it intends to. This proves the
  * platform accepts it — a different question, and the one that bites. A 401 here
- * means the Basic auth header is rejected; a 400 means a payload shape the
+ * means the Source token is rejected; a 400 means a payload shape the
  * loopback tests were happy with is not what ingestion wants.
  *
  * Mirrors the Node SDK's `scripts/e2e.mjs` and the Python SDK's `scripts/e2e.py`
@@ -15,12 +15,8 @@
  * Reads credentials from the environment, or from a gitignored `.env.local` at
  * the repository root:
  *
- *     INTEMPT_E2E_API_KEY     a PUBLIC key for a throwaway staging project
- *     INTEMPT_E2E_SERVER_API_KEY  a SERVER key, flags only            (optional)
+ *     INTEMPT_E2E_SOURCE_TOKEN  the 24-character token of a throwaway staging source
  *     INTEMPT_E2E_FLAG_KEY    a key that exists in the project        (optional)
- *     INTEMPT_E2E_ORG
- *     INTEMPT_E2E_PROJECT
- *     INTEMPT_E2E_SOURCE_ID
  *     INTEMPT_E2E_USER_ID     a stable pre-existing test profile
  *     INTEMPT_E2E_ACCOUNT_ID  a stable test account            (optional)
  *     INTEMPT_E2E_FEED_ID     a real feed id                   (optional)
@@ -81,20 +77,11 @@ $loadedCount = loadEnvFile(__DIR__ . '/../.env.local');
 
 $env = static fn (string $name): ?string => (getenv($name) ?: null);
 
-$apiKey = $env('INTEMPT_E2E_API_KEY');
-$org = $env('INTEMPT_E2E_ORG');
-$project = $env('INTEMPT_E2E_PROJECT');
-$sourceId = $env('INTEMPT_E2E_SOURCE_ID');
+$token = $env('INTEMPT_E2E_SOURCE_TOKEN');
 $stableUserId = $env('INTEMPT_E2E_USER_ID');
 $accountId = $env('INTEMPT_E2E_ACCOUNT_ID');
 $feedId = $env('INTEMPT_E2E_FEED_ID');
 $productId = $env('INTEMPT_E2E_PRODUCT_ID');
-// Deliberately NOT INTEMPT_E2E_API_KEY. That one is documented as a public key, and
-// EXP-SERVE-004 (Critical) requires a server credential on the evaluation endpoint: the response
-// describes how every experience in the project targets, which a public key must not see. Reusing
-// it here would prove the wrong thing, or 401. Which credential CI should carry is an open
-// decision, so these steps SKIP rather than guess, and e2e.yml is untouched.
-$serverApiKey = $env('INTEMPT_E2E_SERVER_API_KEY');
 $flagKey = $env('INTEMPT_E2E_FLAG_KEY');
 $host = $env('INTEMPT_E2E_HOST') ?? 'api.staging.intempt.com';
 $scheme = $env('INTEMPT_E2E_SCHEME') ?? 'https';
@@ -103,8 +90,8 @@ $feedFields = array_values(array_filter(array_map(
     explode(',', $env('INTEMPT_E2E_FEED_FIELDS') ?? 'id')
 ), static fn (string $f): bool => $f !== ''));
 
-if ($apiKey === null || $org === null || $project === null) {
-    fwrite(STDERR, "INTEMPT_E2E_API_KEY, INTEMPT_E2E_ORG and INTEMPT_E2E_PROJECT are required.\n"
+if ($token === null) {
+    fwrite(STDERR, "INTEMPT_E2E_SOURCE_TOKEN is required.\n"
         . "Set them in the environment or in a gitignored .env.local at the repo root.\n");
     exit(2);
 }
@@ -126,7 +113,6 @@ foreach ([
     ['accountId (optional)', $accountId, 'group — created automatically if absent'],
     ['feed id', $feedId, 'recommend'],
     ['productId', $productId, 'ecommerce.*'],
-    ['server api key', $serverApiKey, 'variation, allFlags, choose'],
     ['flag key', $flagKey, 'variation against a real key'],
 ] as [$name, $value, $usedBy]) {
     printf("  %s  %-22s %s\n", $value !== null ? 'have' : 'MISS', $name, $usedBy);
@@ -141,10 +127,7 @@ $recordFailure = static function (DeliveryFailure $failure) use (&$lastFailure):
 };
 
 $intempt = new Intempt([
-    'org' => $org,
-    'project' => $project,
-    'apiKey' => $apiKey,
-    'sourceId' => $sourceId,
+    'token' => $token,
     'host' => $host,
     'scheme' => $scheme,
     'onDeliveryFailure' => $recordFailure,
@@ -299,11 +282,11 @@ if ($feedId !== null) {
 
 // --- flags ------------------------------------------------------------------
 
-// The unit suite asserts what goes over the wire. This asserts the service accepts it: that the
-// /flags/* routes exist behind the gateway, that `device: "all"` and `identification` deserialize
-// rather than 400ing, and that the credential is honoured there. Flag reads absorb a failure into the
+// The unit suite asserts what goes over the wire. This asserts the service accepts it: that
+// /v1/choose and /v1/expose exist behind the gateway, that `identification` deserializes rather
+// than 400ing, and that the token is honoured there. Flag reads absorb a failure into the
 // default by design, so every step below fails on an onFlagError instead of on the value.
-if ($serverApiKey !== null) {
+{
     $flagErrors = [];
     // choose() returns [] on a failure and only logs it, so the log is what the choose step checks.
     $chooseLog = new class () implements Logger {
@@ -330,10 +313,7 @@ if ($serverApiKey !== null) {
     };
     $flagClient = new Intempt([
         'logger' => $chooseLog,
-        'org' => $org,
-        'project' => $project,
-        'apiKey' => $serverApiKey,
-        'sourceId' => $sourceId,
+        'token' => $token,
         'host' => $host,
         'scheme' => $scheme,
         'onFlagError' => static function (FlagError $error) use (&$flagErrors): void {
@@ -348,10 +328,10 @@ if ($serverApiKey !== null) {
         }
     };
 
-    $step('/flags/all accepts the SDK request shape', static function () use ($flagClient, $flagContext, $noFlagError) {
+    $step('/v1/choose accepts the SDK request shape (allFlags)', static function () use ($flagClient, $flagContext, $noFlagError) {
         // Lists keys only: reading a value from the map would record that flag's exposure.
         $flags = $flagClient->allFlags($flagContext);
-        $noFlagError('/flags/all');
+        $noFlagError('/v1/choose');
 
         return sprintf('%d key(s) served', count($flags));
     });
@@ -359,7 +339,7 @@ if ($serverApiKey !== null) {
     if ($flagKey !== null) {
         $step('variation (real key resolves)', static function () use ($flagClient, $flagContext, $flagKey, $noFlagError) {
             $detail = $flagClient->variationDetail($flagKey, $flagContext, '__default__');
-            $noFlagError('/flags/evaluate');
+            $noFlagError('/v1/choose');
 
             return sprintf('served %s, reason %s', var_export($detail->value, true), $detail->reason);
         });
@@ -367,8 +347,8 @@ if ($serverApiKey !== null) {
         $skip('variation (real key)', 'no INTEMPT_E2E_FLAG_KEY');
     }
 
-    // The negative case: /flags/evaluate answers an unknown key 404, which must come back as the
-    // caller's default with FLAG_NOT_FOUND rather than a throw.
+    // The negative case: a key the project does not serve must come back as the caller's default
+    // with FLAG_NOT_FOUND rather than a throw.
     $step('variation (unknown key returns the default)', static function () use ($flagClient, $flagContext, &$flagErrors) {
         $detail = $flagClient->variationDetail('sdk_e2e_no_such_key', $flagContext, 'fallback');
         $flagErrors = [];
@@ -396,18 +376,13 @@ if ($serverApiKey !== null) {
     });
 
     $flagClient->close();
-} else {
-    $skip('flags and choose', 'no INTEMPT_E2E_SERVER_API_KEY');
 }
 
 // --- buffered mode ----------------------------------------------------------
 
-$step('flush (5 events buffered, 1 request)', static function () use ($org, $project, $apiKey, $sourceId, $host, $scheme, $userId, $recordFailure) {
+$step('flush (5 events buffered, 1 request)', static function () use ($token, $host, $scheme, $userId, $recordFailure) {
     $buffered = new Intempt([
-        'org' => $org,
-        'project' => $project,
-        'apiKey' => $apiKey,
-        'sourceId' => $sourceId,
+        'token' => $token,
         'host' => $host,
         'scheme' => $scheme,
         'batch' => new BatchOptions(size: 50, flushMs: 60_000, maxQueue: 1_000),
