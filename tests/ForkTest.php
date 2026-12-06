@@ -32,18 +32,15 @@ final class ForkTest extends TestCase
                     exit(%d);
                 }
                 $client = new Intempt\Intempt([
-                    'org' => %s, 'project' => %s, 'apiKey' => %s, 'sourceId' => %s,
-                    'host' => %s, 'scheme' => 'http', 'flagStream' => false,
+                    'token' => %s,
+                    'host' => %s, 'scheme' => 'http',
                 ] + %s);
                 $context = new Intempt\FlagContext(userId: 'u-1', sessionId: 'fork-1');
                 %s
                 PHP,
             var_export(dirname(__DIR__) . '/vendor/autoload.php', true),
             self::NO_PCNTL,
-            var_export(self::ORG, true),
-            var_export(self::PROJECT, true),
-            var_export(self::API_KEY, true),
-            var_export(self::SOURCE, true),
+            var_export(self::TOKEN, true),
             var_export(self::server()->host(), true),
             $options,
             $body,
@@ -61,10 +58,9 @@ final class ForkTest extends TestCase
     /** @return list<string> */
     private function sent(string $route, \Closure $names): array
     {
-        $path = sprintf('/v1/%s/projects/%s%s', self::ORG, self::PROJECT, $route);
         $out = [];
         foreach (self::server()->requests() as $request) {
-            if ($request['path'] === $path) {
+            if ($request['path'] === $route) {
                 array_push($out, ...$names($request['body']));
             }
         }
@@ -76,14 +72,14 @@ final class ForkTest extends TestCase
     /** @param list<array<string, mixed>> $flags */
     private function expectAll(array $flags): void
     {
-        self::server()->expect(200, json_encode(['flags' => $flags], JSON_THROW_ON_ERROR));
+        self::server()->expect(200, json_encode(['choices' => [], 'flags' => $flags], JSON_THROW_ON_ERROR));
     }
 
     public function testAnExposureQueuedBeforeAForkIsSentOnceAndTheChildSendsItsOwn(): void
     {
         $served = [
-            ['key' => 'f4', 'value' => 4, 'variationId' => 104, 'reason' => 'targeted'],
-            ['key' => 'f5', 'value' => 5, 'variationId' => 105, 'reason' => 'targeted'],
+            'f4' => ['value' => 4, 'valueType' => 'number', 'variationId' => 104, 'variant' => 'v4'],
+            'f5' => ['value' => 5, 'valueType' => 'number', 'variationId' => 105, 'variant' => 'v5'],
         ];
         $this->expectAll($served);
         $this->expectAll($served);
@@ -102,7 +98,10 @@ final class ForkTest extends TestCase
 
         self::assertSame(
             ['f4', 'f5'],
-            $this->sent('/flags/expose', static fn (array $body): array => [$body['key']])
+            $this->sent(
+                '/v1/expose',
+                static fn (array $body): array => array_column($body['exposures'], 'key')
+            )
         );
     }
 
@@ -127,7 +126,7 @@ final class ForkTest extends TestCase
         self::assertSame(
             ['before', 'child'],
             $this->sent(
-                sprintf('/sources/%s/track', self::SOURCE),
+                '/v1/track',
                 static fn (array $body): array => array_column($body['track'], 'name')
             )
         );

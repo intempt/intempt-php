@@ -75,7 +75,6 @@ final class FlagFailsafeTest extends TestCase
             'no identifier' => [new FlagContext(), []],
             'a blank userId' => [new FlagContext(userId: '   '), []],
             'only a sessionId' => [new FlagContext(sessionId: 's-1'), []],
-            'a profileId without a configured sourceId' => [new FlagContext(profileId: 'p-1'), ['sourceId' => null]],
         ];
     }
 
@@ -89,7 +88,7 @@ final class FlagFailsafeTest extends TestCase
         self::assertSame('error', $detail->reason);
         self::assertSame('TARGETING_KEY_MISSING', $detail->errorCode);
         self::assertCount(0, self::server()->requests());
-        self::assertTrue($this->logger->has('warning', 'context needs either userId'));
+        self::assertTrue($this->logger->has('warning', 'context needs a userId or a profileId'));
     }
 
     public function testAllFlagsWithNoUsableIdentityReturnsAnEmptyMapAndSendsNothing(): void
@@ -121,7 +120,7 @@ final class FlagFailsafeTest extends TestCase
         $client->variation('a', new FlagContext(), 'd');
         $client->variation('b', new FlagContext(), 'd');
 
-        self::assertCount(2, $this->logger->matching('warning', 'context needs either userId'));
+        self::assertCount(2, $this->logger->matching('warning', 'context needs a userId or a profileId'));
         self::assertStringContainsString('"a"', $this->logger->calls['warning'][0]);
     }
 
@@ -169,7 +168,7 @@ final class FlagFailsafeTest extends TestCase
 
     public function testAFlagReadGivesUpAfterFlagTimeoutEvenWhenTimeoutIsLonger(): void
     {
-        self::server()->expect(200, '{"key":"k","value":"late"}', delayMs: 1_500);
+        self::server()->expect(200, '{"flags":{"k":{"value":"late"}}}', delayMs: 1_500);
         $client = $this->client(['timeout' => 10, 'flagTimeout' => 0.2, 'onFlagError' => function (FlagError $e): void {
             $this->errors[] = $e;
         }]);
@@ -185,7 +184,7 @@ final class FlagFailsafeTest extends TestCase
 
     public function testAFlagReadIsNotCutShortByAShorterTrackingTimeout(): void
     {
-        self::server()->expect(200, '{"key":"k","value":"on time"}', delayMs: 300);
+        self::server()->expect(200, '{"flags":{"k":{"value":"on time"}}}', delayMs: 300);
         $client = $this->client(['timeout' => 0.1, 'flagTimeout' => 2]);
 
         self::assertSame('on time', $client->variation('k', $this->context(), 'd'));

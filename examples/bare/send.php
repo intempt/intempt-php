@@ -7,10 +7,7 @@
  * debugging credentials, start here — every line is a call you would make in
  * real code, and the whole file runs in about a second.
  *
- *     export INTEMPT_ORG=my-org
- *     export INTEMPT_PROJECT=my-project
- *     export INTEMPT_API_KEY='prefix.secret'
- *     export INTEMPT_SOURCE_ID=684508596718616576   # optional
+ *     export INTEMPT_SOURCE_TOKEN=abcdefghjkmnpqrstvwxyz01   # the 24-character token of your source
  *     export INTEMPT_FEED_ID=5292                   # optional, enables recommend
  *     php examples/bare/send.php
  *
@@ -51,14 +48,9 @@ if (!class_exists(Intempt::class)) {
     exit(2);
 }
 
-$missing = [];
-foreach (['INTEMPT_ORG', 'INTEMPT_PROJECT', 'INTEMPT_API_KEY'] as $name) {
-    if (getenv($name) === false || getenv($name) === '') {
-        $missing[] = $name;
-    }
-}
-if ($missing !== []) {
-    fwrite(STDERR, 'missing environment: ' . implode(', ', $missing) . PHP_EOL);
+$token = getenv('INTEMPT_SOURCE_TOKEN');
+if ($token === false || $token === '') {
+    fwrite(STDERR, 'missing environment: INTEMPT_SOURCE_TOKEN' . PHP_EOL);
     exit(2);
 }
 
@@ -77,10 +69,7 @@ $failed = null;
 
 try {
     $intempt = new Intempt([
-        'org' => getenv('INTEMPT_ORG'),
-        'project' => getenv('INTEMPT_PROJECT'),
-        'apiKey' => getenv('INTEMPT_API_KEY'),
-        'sourceId' => getenv('INTEMPT_SOURCE_ID') ?: null,
+        'token' => $token,
         'host' => getenv('INTEMPT_HOST') ?: 'api.intempt.com',
         'scheme' => getenv('INTEMPT_SCHEME') ?: 'https',
         'onDeliveryFailure' => static function (DeliveryFailure $failure) use (&$failed): void {
@@ -127,16 +116,15 @@ try {
     $intempt->consent->grant(['userId' => $userId, 'category' => 'marketing']);
 
     // --- flags ---------------------------------------------------------
-    // ONE identifier, on purpose. A profileId alongside a configured sourceId
-    // takes precedence and the userId is then never read, so passing both would
-    // segment on the device while looking like it segments on the person.
-    // sessionId is optional and is recorded on the exposure.
+    // ONE identifier, on purpose: a profileId takes precedence over a userId, so
+    // passing both would segment on the device while looking like it segments on
+    // the person. sessionId is optional and is recorded on the exposure.
     $context = new FlagContext(userId: $userId, sessionId: 'sample-session');
 
     // The default is not optional and it is a real decision: it is what you get
     // when Intempt cannot be reached. Choose the behaviour you already have.
-    // Under FPM every check asks the server (/flags/evaluate), which records the
-    // exposure; a CLI worker may answer a repeat read from memory (F15).
+    // Every check is a POST /v1/choose; reading a served value queues its
+    // exposure, which close() sends.
     $cta = $intempt->stringVariation('pricing_cta', $context, 'Get started');
     echo 'variation  -> pricing_cta = ' . $cta . PHP_EOL;
 
@@ -145,8 +133,8 @@ try {
     $limits = $intempt->jsonVariation('rate_limits', $context, ['perMinute' => 60]);
     echo 'jsonVariation -> ' . json_encode($limits) . PHP_EOL;
 
-    // allFlags records nothing; reading a key from the map queues that one
-    // key's exposure, so listing the keys here records none.
+    // Reading a key from the map queues that one key's exposure, so listing
+    // the keys here records none.
     $flags = $intempt->allFlags($context);
     echo 'allFlags   -> ' . count($flags) . ' key(s): '
         . (implode(', ', $flags->keys()) ?: '(none)') . PHP_EOL;

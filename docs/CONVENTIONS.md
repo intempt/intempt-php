@@ -38,28 +38,25 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
 
 ## Flags: three things the surface does not say for itself
 
-**Exposure is chosen by route (F32).** `variation()` reads `/flags/evaluate`, which records the
-exposure on the server. `disableExposure: true` reads `/flags/all` with that one key, which records
-nothing, for a pre-render or prefetch. `allFlags()` reads `/flags/all` and returns a `FlagMap`: the
-first read of each served key (`$flags['k']`, `get()`, `foreach`, `toArray()`, `json_encode`) queues
-one `/flags/expose` for that map; `isset()`, `has()`, `keys()` and `count()` queue nothing. A read
-never waits on the network (Beso 2026-11-27): the queue is sent by `flush()`, `close()`, the next
-`allFlags()` on that client (the bound for a long-running worker, which may never reach shutdown),
-and a shutdown hook that under FPM calls `fastcgi_finish_request()` first, so the response is not
-held. Each send is bounded by `flagTimeout`; a timeout or network error ends that pass and keeps the
-rest for the next one, and a failed send is logged once per kind and never reaches the caller. Flags never go through `/optimization/choose-api` (D20); experiments and
-personalizations are read with `choose()`. A read answered from the F15 cache (stream connected,
-answer under 60 s old) sends nothing, so it records no exposure, as in Node. The stream has no
-thread of its own: `Flags::detail()` pumps it before reading the cache and again after the server
-answers, so a drop that landed mid-read leaves that answer untrusted.
+**Exposure is recorded on read, never by the server (plan.md Decisions 6 Dec items 18, 24, 30).**
+Flags and `choose()` call `POST /v1/choose` with `exposure: false`. A flag read queues one
+`{key, variationId}` exposure unless `disableExposure` is set; `allFlags()` returns a `FlagMap`
+whose first read of each served key (`$flags['k']`, `get()`, `foreach`, `toArray()`, `json_encode`)
+queues one, while `isset()`, `has()`, `keys()` and `count()` queue nothing; reading `$choice->body`
+queues one `{experienceId, variantId}`. `Exposures` sends the queue as `POST /v1/expose`, at most 100
+items and one visitor per request. A read never waits on the network (Beso 2026-11-27): the queue
+goes out by `flush()`, `close()`, the next `allFlags()` (the bound for a long-running worker) and a
+shutdown hook that under FPM calls `fastcgi_finish_request()` first. Each send is bounded by
+`flagTimeout`; a timeout or network error ends that pass and keeps the rest, and a failed send is
+logged once and never reaches the caller. There is no stream and no fresh cache: every flag read
+asks the server, and only the 24 h last-known answer covers an outage.
 
-**Identifier precedence is not the argument order.** `buildAudienceRequest` tests
-`sourceId != null && profileId` non-blank FIRST and only then falls through to `userId`. A context
-carrying both, from a client with a configured `sourceId`, segments on the PROFILE and the `userId`
-is never read. `EXP-ASSIGN-005` makes the identifier the caller's choice, which requires them to
-know this. There is deliberately **no `accountId`**: `Identification` carries only `sourceId`,
-`profileId` and `userId`, an account-only request makes the service throw, and this SDK absorbs
-service failures — so such a caller would silently get their default for every flag, forever.
+**Identifier precedence is not the argument order.** The service tests `profileId` non-blank FIRST
+and only then falls through to `userId`, so a context carrying both segments on the PROFILE and the
+`userId` is never read. `EXP-ASSIGN-005` makes the identifier the caller's choice. There is
+deliberately **no `accountId`**: `Identification` carries only `profileId` and `userId`, an
+account-only request makes the service throw, and this SDK absorbs service failures, so such a
+caller would silently get their default for every flag, forever.
 
 **`device` is hardcoded to `all`, and that is load-bearing, not laziness.** `ExperienceRequest`
 splices it into the serving SQL as a raw predicate: a null device becomes the string `"0"`, which

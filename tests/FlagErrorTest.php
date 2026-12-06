@@ -46,6 +46,7 @@ final class FlagErrorTest extends TestCase
             '403' => [403, 'auth'],
             '400' => [400, 'bad_request'],
             '404' => [404, 'bad_request'],
+            '429' => [429, 'server'],
             '500' => [500, 'server'],
             '503' => [503, 'server'],
         ];
@@ -95,11 +96,14 @@ final class FlagErrorTest extends TestCase
         return [
             'a JSON list' => ['[{"key":"k","value":"v"}]'],
             'a JSON string' => ['"v"'],
+            'flags absent' => ['{}'],
+            'flags a string' => ['{"flags":"x"}'],
+            'flags a list' => ['{"flags":[{"key":"k","value":"v"}]}'],
         ];
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('answersThatAreNotAFlag')]
-    public function testAnEvaluateAnswerThatIsNotAnObjectIsReportedAsParse(string $body): void
+    public function testAChooseAnswerWithoutAFlagsObjectIsReportedAsParse(string $body): void
     {
         self::server()->expect(200, $body);
         $detail = $this->flagClient()->variationDetail('k', $this->context(), 'd');
@@ -118,7 +122,7 @@ final class FlagErrorTest extends TestCase
     {
         return [
             'a string' => ['{"flags":"x"}'],
-            'an object' => ['{"flags":{"a":1}}'],
+            'a list' => ['{"flags":[{"key":"a","value":1}]}'],
             'absent' => ['{}'],
             'not an object at all' => ['"x"'],
         ];
@@ -137,7 +141,7 @@ final class FlagErrorTest extends TestCase
 
     public function testAnAnswerWithNoValueFieldIsNotAnError(): void
     {
-        self::server()->expect(200, '{}');
+        self::server()->expect(200, '{"flags":{"k":{}}}');
         $detail = $this->flagClient()->variationDetail('k', $this->context(), 'd');
 
         self::assertSame([], $this->errors);
@@ -155,7 +159,7 @@ final class FlagErrorTest extends TestCase
 
     public function testANullValueIsNotAnError(): void
     {
-        self::server()->expect(200, '{"key":"k","value":null}');
+        self::server()->expect(200, '{"flags":{"k":{"value":null}}}');
         $detail = $this->flagClient()->variationDetail('k', $this->context(), 'd');
 
         self::assertSame([], $this->errors);
@@ -179,7 +183,7 @@ final class FlagErrorTest extends TestCase
 
     public function testVariationDetailReturnsAServedValue(): void
     {
-        self::server()->expect(200, '{"key":"k","value":"blue"}');
+        self::server()->expect(200, '{"flags":{"k":{"value":"blue"}}}');
         $detail = $this->flagClient()->variationDetail('k', $this->context(), 'd');
 
         self::assertSame('blue', $detail->value);
@@ -196,9 +200,7 @@ final class FlagErrorTest extends TestCase
 
         $errors = $this->logger->matching('error', 'rejected the credentials');
         self::assertCount(1, $errors, 'once per client instance');
-        self::assertStringContainsString('pfx0123456789abcdef', $errors[0], 'names the key by its prefix');
-        self::assertStringContainsString(self::SOURCE, $errors[0]);
-        self::assertStringNotContainsString('sec0123456789abcdef', $errors[0]);
+        self::assertStringNotContainsString(self::TOKEN, $errors[0], 'the token is never logged');
         self::assertCount(1, $this->logger->matching('debug', 'rejected the credentials'));
     }
 

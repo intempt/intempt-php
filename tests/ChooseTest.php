@@ -1,8 +1,9 @@
 <?php
 
 /**
- * choose(): experiments and personalizations over `POST /optimization/choose-api` (D13: one call,
- * no mode in the name; D18: no type filter; D19: bounded by flagTimeout).
+ * choose(): experiments and personalizations over `POST /v1/choose` (D13: one call, no mode in the
+ * name; D18: no type filter; D19: bounded by flagTimeout). The server is always asked with
+ * `exposure: false`; reading a body queues the exposure.
  *
  * Every runtime failure returns [] after one log line; only a malformed call raises.
  *
@@ -31,7 +32,7 @@ final class ChooseTest extends TestCase
 
     // -- the request -----------------------------------------------------------
 
-    public function testSendsNamesGroupsSessionIdDeviceAndSourceIdAndNoExposureFlag(): void
+    public function testSendsNamesGroupsSessionIdDeviceAndExposureFalse(): void
     {
         self::server()->expect(200, '{"choices":[]}');
         $this->client()->choose(
@@ -41,16 +42,14 @@ final class ChooseTest extends TestCase
         );
 
         $request = self::server()->requests()[0];
-        self::assertSame(
-            sprintf('/v1/%s/projects/%s/optimization/choose-api', self::ORG, self::PROJECT),
-            $request['path']
-        );
+        self::assertSame('/v1/choose', $request['path']);
         self::assertSame([
-            'identification' => ['userId' => 'u-1', 'sourceId' => self::SOURCE],
+            'identification' => ['userId' => 'u-1'],
             'names' => ['hero'],
             'groups' => ['banner'],
             'device' => 'all',
             'sessionId' => 's-1',
+            'exposure' => false,
         ], $this->sentBody());
     }
 
@@ -60,7 +59,7 @@ final class ChooseTest extends TestCase
         $this->client()->choose(new ChooseContext(userId: 'u-1', profileId: 'p-1'), names: ['hero']);
 
         self::assertSame(
-            ['userId' => 'u-1', 'profileId' => 'p-1', 'sourceId' => self::SOURCE],
+            ['userId' => 'u-1', 'profileId' => 'p-1'],
             $this->sentBody()['identification']
         );
     }
@@ -68,20 +67,20 @@ final class ChooseTest extends TestCase
     public function testSendsOnlyUserIdWhenThatIsAllThereIs(): void
     {
         self::server()->expect(200, '{"choices":[]}');
-        $this->client(['sourceId' => null])->choose(new ChooseContext(userId: 'u-1'), names: ['hero']);
+        $this->client()->choose(new ChooseContext(userId: 'u-1'), names: ['hero']);
 
         self::assertSame(['userId' => 'u-1'], $this->sentBody()['identification']);
     }
 
-    public function testAcceptsAProfileIdAloneWhenASourceIdIsConfigured(): void
+    public function testAcceptsAProfileIdAlone(): void
     {
         self::server()->expect(200, '{"choices":[]}');
         $this->client()->choose(new ChooseContext(profileId: 'p-1'), names: ['hero']);
 
-        self::assertSame(['profileId' => 'p-1', 'sourceId' => self::SOURCE], $this->sentBody()['identification']);
+        self::assertSame(['profileId' => 'p-1'], $this->sentBody()['identification']);
     }
 
-    public function testSendsExposureFalseOnlyForDisableExposure(): void
+    public function testSendsExposureFalseWhateverDisableExposureIs(): void
     {
         self::server()->expectMany(2, 200, '{"choices":[]}');
         $client = $this->client();
@@ -89,7 +88,7 @@ final class ChooseTest extends TestCase
         $client->choose(new ChooseContext(userId: 'u-1'), names: ['hero'], disableExposure: false);
 
         self::assertFalse($this->sentBody(0)['exposure']);
-        self::assertArrayNotHasKey('exposure', $this->sentBody(1));
+        self::assertFalse($this->sentBody(1)['exposure']);
     }
 
     public function testOmitsNamesGroupsAndSessionIdWhenNotGivenAndStillSends(): void
@@ -98,8 +97,9 @@ final class ChooseTest extends TestCase
         $this->client()->choose(new ChooseContext(userId: 'u-1'));
 
         self::assertSame([
-            'identification' => ['userId' => 'u-1', 'sourceId' => self::SOURCE],
+            'identification' => ['userId' => 'u-1'],
             'device' => 'all',
+            'exposure' => false,
         ], $this->sentBody());
     }
 
@@ -131,7 +131,7 @@ final class ChooseTest extends TestCase
             'name' => 'typed-wrong', 'group' => 5, 'body' => 2,
             'experienceId' => '1003', 'variantId' => '1100', 'reason' => 9,
         ]]], JSON_THROW_ON_ERROR));
-        $choices = $this->client()->choose(new ChooseContext(userId: 'u-1'), names: ['hero']);
+        $choices = $this->client()->choose(new ChooseContext(userId: 'u-1'), names: ['hero'], disableExposure: true);
 
         self::assertEquals(new Choice('hero', 'g', 1, 1003, 1100, 'targeted'), $choices[0]);
         self::assertEquals(new Choice('typed-wrong', null, 2), $choices[1]);
@@ -219,27 +219,25 @@ final class ChooseTest extends TestCase
 
     // -- validation raises ---------------------------------------------------------
 
-    /** @return array<string, array{0: ChooseContext, 1: array<string, mixed>}> */
+    /** @return array<string, array{0: ChooseContext}> */
     public static function unanswerable(): array
     {
         return [
-            'empty' => [new ChooseContext(), []],
-            'a blank userId' => [new ChooseContext(userId: ' '), []],
-            'only a sessionId' => [new ChooseContext(sessionId: 's'), []],
-            'a profileId without a configured sourceId' => [new ChooseContext(profileId: 'p-1'), ['sourceId' => null]],
+            'empty' => [new ChooseContext()],
+            'a blank userId' => [new ChooseContext(userId: ' ')],
+            'only a sessionId' => [new ChooseContext(sessionId: 's')],
         ];
     }
 
-    /** @param array<string, mixed> $overrides */
     #[\PHPUnit\Framework\Attributes\DataProvider('unanswerable')]
-    public function testAnUnanswerableContextRaisesAndSendsNothing(ChooseContext $context, array $overrides): void
+    public function testAnUnanswerableContextRaisesAndSendsNothing(ChooseContext $context): void
     {
         try {
-            $this->client($overrides)->choose($context);
+            $this->client()->choose($context);
             self::fail('an unanswerable context must raise');
         } catch (IntemptConfigException $e) {
             self::assertStringContainsString(
-                'choose: context needs either userId, or profileId together with a sourceId',
+                'choose: context needs a userId or a profileId',
                 $e->getMessage()
             );
         }
@@ -296,18 +294,16 @@ final class ChooseTest extends TestCase
         $client->choose(new ChooseContext(userId: 'u-1'));
     }
 
-    // -- one client, two routes ------------------------------------------------------
+    // -- one client, one route ---------------------------------------------------------
 
-    public function testVariationHitsOnlyFlagsEvaluateAndChooseOnlyChooseApi(): void
+    public function testVariationAndChooseBothUseV1Choose(): void
     {
-        self::server()->expect(200, '{"key":"k","value":true}');
+        self::server()->expect(200, '{"choices":[],"flags":{"k":{"value":true,"valueType":"boolean","variationId":1}}}');
         self::server()->expect(200, '{"choices":[]}');
         $client = $this->client();
         $client->variation('k', new \Intempt\FlagContext(userId: 'u-1'), false);
         $client->choose(new ChooseContext(userId: 'u-1'), names: ['hero']);
 
-        $paths = array_column(self::server()->requests(), 'path');
-        self::assertStringEndsWith('/flags/evaluate', $paths[0]);
-        self::assertStringEndsWith('/optimization/choose-api', $paths[1]);
+        self::assertSame(['/v1/choose', '/v1/choose'], array_column(self::server()->requests(), 'path'));
     }
 }
