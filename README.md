@@ -86,7 +86,7 @@ flag read queues one, `allFlags()` queues one per key you read from the map, and
 `close()`, the next `allFlags()` and a shutdown hook that under PHP-FPM calls
 `fastcgi_finish_request()` first, so the response is not held. `$disableExposure` records
 nothing. A choice always carries its `body`, an empty string included.
-`choose()` returns `[]` on a service problem and throws `IntemptConfigException` for a bad
+`choose()` returns `[]` on a service problem (a 401/403 also reaches `onFlagError` with kind `auth`) and throws `IntemptConfigException` for a bad
 context or name. `consent->grant` and
 `consent->revoke` are always sent at once, batch mode or not, and return `true` only when
 the server answered 2xx; a failure returns `false`, is logged at error level and reaches

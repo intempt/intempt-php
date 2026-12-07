@@ -173,6 +173,46 @@ final class ChooseTest extends TestCase
         self::assertStringContainsString((string) $status, $lines[0]);
     }
 
+    /** @return array<string, array{0: int}> */
+    public static function authStatuses(): array
+    {
+        return ['401' => [401], '403' => [403]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('authStatuses')]
+    public function testAnAuthFailureAlsoFiresTheFlagErrorHookWithKindAuth(int $status): void
+    {
+        $heard = [];
+        self::server()->expect($status, '{}');
+        $choices = $this->client(['onFlagError' => function (\Intempt\FlagError $error) use (&$heard): void {
+            $heard[] = $error;
+        }])->choose(new ChooseContext(userId: 'u-1'), names: ['hero']);
+
+        self::assertSame([], $choices);
+        self::assertCount(1, $heard);
+        self::assertSame('auth', $heard[0]->kind);
+        self::assertSame($status, $heard[0]->status);
+        self::assertNull($heard[0]->key);
+    }
+
+    public function testANonAuthFailureDoesNotFireTheHookAndAThrowingHookIsContained(): void
+    {
+        $calls = 0;
+        self::server()->expect(500, '{}');
+        $client = $this->client(['onFlagError' => function () use (&$calls): void {
+            $calls++;
+        }]);
+        self::assertSame([], $client->choose(new ChooseContext(userId: 'u-1')));
+        self::assertSame(0, $calls);
+
+        self::server()->expect(401, '{}');
+        $throwing = $this->client(['onFlagError' => static function (): void {
+            throw new \RuntimeException('boom');
+        }]);
+        self::assertSame([], $throwing->choose(new ChooseContext(userId: 'u-1')));
+        self::assertTrue($this->logger->has('error', 'onFlagError hook threw'));
+    }
+
     public function testANetworkErrorReturnsNoChoices(): void
     {
         self::assertSame([], $this->client(['host' => '127.0.0.1:1'])->choose(new ChooseContext(userId: 'u-1')));
