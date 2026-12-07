@@ -193,7 +193,9 @@ final class Intempt
 
         return $this->transport->post(
             $this->config->route('feeds/' . rawurlencode($feedId) . '/data'),
-            $body
+            $body,
+            null,
+            Validate::visitorKey($options['userId'] ?? null, null)
         );
     }
 

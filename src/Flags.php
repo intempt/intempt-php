@@ -204,7 +204,8 @@ final class Flags
                     'sessionId' => $context->sessionId,
                     'exposure' => false,
                 ]),
-                $config->flagTimeout
+                $config->flagTimeout,
+                Validate::visitorKey($context->userId, $context->profileId)
             );
         } catch (\Throwable $e) {
             return [[], $this->failed(self::classify($errorKey, $e))];

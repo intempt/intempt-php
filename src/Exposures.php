@@ -139,7 +139,11 @@ final class Exposures
                 $this->transport->post(
                     ($this->config)()->route('expose'),
                     Validate::compact($group['who'] + ['exposures' => $chunk]),
-                    ($this->config)()->flagTimeout
+                    ($this->config)()->flagTimeout,
+                    Validate::visitorKey(
+                        $group['who']['identification']['userId'] ?? null,
+                        $group['who']['identification']['profileId'] ?? null
+                    )
                 );
             } catch (\Throwable $e) {
                 $unreachable = $this->failed($e);

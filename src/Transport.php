@@ -78,7 +78,7 @@ final class Transport
      *
      * @throws IntemptApiException
      */
-    public function post(string $path, mixed $body, ?float $timeout = null): mixed
+    public function post(string $path, mixed $body, ?float $timeout = null, ?string $visitorKey = null): mixed
     {
         $seconds = $timeout ?? $this->config->timeout;
         if ($this->closed) {
@@ -107,6 +107,7 @@ final class Transport
                 'Authorization: ' . $this->credentials->authorizationHeader(),
                 'X-Intempt-Lib: intempt-php/' . Version::SDK,
                 'Expect:',
+                ...($visitorKey === null ? [] : ['X-Intempt-Session: ' . $visitorKey]),
             ],
         ]);
 
