@@ -45,7 +45,8 @@ final class Choose
                 $config->route('choose'),
                 $this->request($context, $names, $groups),
                 // A render-path read: it falls back to [] as fast as a flag read does (D19).
-                $config->flagTimeout
+                $config->flagTimeout,
+                Validate::visitorKey($context->userId, $context->profileId)
             );
         } catch (\Throwable $e) {
             $status = $e instanceof IntemptApiException ? $e->status : null;
