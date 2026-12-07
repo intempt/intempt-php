@@ -52,6 +52,7 @@ final class Choose
             $message = sprintf('[intempt] choose: request failed, returning no choices (%s)', $e->getMessage());
             if ($status === 401 || $status === 403) {
                 $config->logger()->error($message);
+                $this->notifyAuthFailure($config, $status);
             } else {
                 $config->logger()->warning($message);
             }
@@ -97,6 +98,22 @@ final class Choose
         }
 
         return $out;
+    }
+
+    /** C-SDK-CHOOSE-AUTH: a bad token is audible to the caller's hook, as it is on the flag path. */
+    private function notifyAuthFailure(Config $config, int $status): void
+    {
+        $hook = $config->onFlagError;
+        if ($hook === null) {
+            return;
+        }
+        try {
+            $hook(new FlagError(null, 'auth', $status));
+        } catch (\Throwable $hookError) {
+            $config->logger()->error('[intempt] onFlagError hook threw; ignored', [
+                'error' => $hookError->getMessage(),
+            ]);
+        }
     }
 
     /**
