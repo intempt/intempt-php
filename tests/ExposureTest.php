@@ -377,6 +377,20 @@ final class ExposureTest extends TestCase
         self::assertSame(['f1', 'f2', 'f3', 'f1', 'f2', 'f3'], $this->sentKeys());
     }
 
+    public function testTheQueueHoldsAtMostAThousandExposuresAndDropsTheRestWithOneWarning(): void
+    {
+        $this->bareFlags(null);
+        $who = ['identification' => ['userId' => 'u-1']];
+        for ($i = 1; $i <= 1_050; ++$i) {
+            $this->queue?->add($who, ['key' => 'f' . $i, 'variationId' => $i]);
+        }
+
+        $sent = $this->exposures();
+
+        self::assertSame(1_000, array_sum(array_map(static fn (array $b): int => count($b['exposures']), $sent)));
+        self::assertSame(1, count(array_filter($this->logger->calls['warning'], static fn (string $m): bool => str_contains($m, 'queue is full'))));
+    }
+
     public function testAServerErrorDropsTheBatchAndTheNextReadsStillSend(): void
     {
         $flags = $this->prefetch();

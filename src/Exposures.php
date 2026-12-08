@@ -24,6 +24,13 @@ final class Exposures
 {
     public const MAX_BATCH = 100;
 
+    /**
+     * Queued items are capped like the base SDK's bounded 1,000-slot queue (and the Python SDK's
+     * pending limit): a read drops its exposure rather than grow memory behind an unreachable
+     * gateway or a request that never flushes. A lost exposure costs one data point.
+     */
+    public const MAX_QUEUED = 1_000;
+
     private const UNREACHABLE = ['timeout', 'network'];
 
     /** @var array<int, self> */
@@ -35,6 +42,8 @@ final class Exposures
     private bool $sending = false;
     private bool $closed = false;
     private bool $warned = false;
+    private bool $warnedFull = false;
+    private int $queued = 0;
     private readonly ?\Closure $finishRequest;
     private readonly \Closure $pid;
     private int $owner;
@@ -65,6 +74,17 @@ final class Exposures
             return;
         }
         $this->adoptAfterFork();
+        if ($this->queued >= self::MAX_QUEUED) {
+            if (!$this->warnedFull) {
+                $this->warnedFull = true;
+                ($this->config)()->logger()->warning(
+                    '[intempt] the exposure queue is full; dropping exposures until it is flushed'
+                );
+            }
+
+            return;
+        }
+        ++$this->queued;
         $id = json_encode([$who['identification'], $who['sessionId'] ?? null], JSON_THROW_ON_ERROR);
         $this->groups[$id] ??= ['who' => $who, 'items' => []];
         $this->groups[$id]['items'][] = $item;
@@ -122,6 +142,7 @@ final class Exposures
             return;
         }
         $this->groups = [];
+        $this->queued = 0;
         unset(self::$pending[spl_object_id($this)]);
         ($this->config)()->logger()->warning(sprintf(
             '[intempt] %d exposure(s) were not recorded: the service was unreachable',
@@ -154,6 +175,8 @@ final class Exposures
                 }
             }
             $group['items'] = array_slice($group['items'], count($chunk));
+            $this->queued -= count($chunk);
+            $this->warnedFull = false;
         }
         unset($this->groups[$id]);
 
@@ -209,6 +232,7 @@ final class Exposures
         }
         $this->owner = $pid;
         $this->groups = [];
+        $this->queued = 0;
         unset(self::$pending[spl_object_id($this)]);
     }
 }
