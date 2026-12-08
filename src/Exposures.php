@@ -175,6 +175,8 @@ final class Exposures
                     // No byte of the request left the machine (Transport $unreached), so keeping the chunk
                     // cannot duplicate: it stays queued for the next pass (Beso, 2026-12-08).
                     if ($e instanceof IntemptApiException && $e->unreached) {
+                        $this->groups[$id]['items'] = $group['items'];
+
                         return false;
                     }
                     // A timeout does not say the request failed, and ingestion has no idempotency key

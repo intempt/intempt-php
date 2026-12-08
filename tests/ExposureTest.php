@@ -419,6 +419,39 @@ final class ExposureTest extends TestCase
         $queue->close();
     }
 
+    public function testAnUnreachedSecondChunkDoesNotResendTheChunkAlreadySent(): void
+    {
+        $dead = Config::resolve(['token' => self::TOKEN, 'host' => '127.0.0.1:1', 'scheme' => 'http', 'logger' => $this->logger]);
+        $live = Config::resolve(['token' => self::TOKEN, 'host' => self::server()->host(), 'scheme' => 'http', 'logger' => $this->logger]);
+        $transport = new Transport($live, $live->credentials);
+        $calls = 0;
+        $armed = false;
+        $queue = new Exposures($transport, static function () use (&$calls, &$armed, $transport, $dead, $live): Config {
+            if ($armed && ++$calls === 3) {
+                $transport->setConfig($dead);
+            }
+
+            return $live;
+        }, static function (): void {
+        }, fn (): int => $this->pid);
+        $who = ['identification' => ['userId' => 'u-1'], 'sessionId' => 's-1'];
+        for ($i = 1; $i <= 150; ++$i) {
+            $queue->add($who, ['key' => 'f' . $i, 'variationId' => $i]);
+        }
+        $before = count($this->sentKeys());
+
+        $armed = true;
+        $queue->flush();
+        $transport->setConfig($live);
+        $queue->flush();
+
+        $keys = array_slice($this->sentKeys(), $before);
+        self::assertSame(150 - $before, count($keys));
+        self::assertSame(count($keys), count(array_unique($keys)));
+        self::assertSame(150, count(array_unique($this->sentKeys())));
+        $queue->close();
+    }
+
     public function testTheQueueHoldsAtMostAThousandExposuresAndDropsTheRestWithOneWarning(): void
     {
         $this->bareFlags(null);
