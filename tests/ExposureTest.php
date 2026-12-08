@@ -387,6 +387,38 @@ final class ExposureTest extends TestCase
         self::assertSame(['f1', 'f2', 'f3'], $this->sentKeys());
     }
 
+    public function testAChunkThatNeverLeftTheMachineIsKeptAndSentByTheNextFlush(): void
+    {
+        $dead = Config::resolve([
+            'token' => self::TOKEN,
+            'host' => '127.0.0.1:1',
+            'scheme' => 'http',
+            'logger' => $this->logger,
+        ]);
+        $live = Config::resolve([
+            'token' => self::TOKEN,
+            'host' => self::server()->host(),
+            'scheme' => 'http',
+            'logger' => $this->logger,
+        ]);
+        $transport = new Transport($dead, $dead->credentials);
+        $current = $dead;
+        $queue = new Exposures($transport, static function () use (&$current): Config {
+            return $current;
+        }, static function (): void {
+        }, fn (): int => $this->pid);
+        $queue->add(['identification' => ['userId' => 'u-1'], 'sessionId' => 's-1'], ['key' => 'f1', 'variationId' => 1]);
+
+        $queue->flush();
+        self::assertSame([], $this->sentExposures());
+
+        $current = $live;
+        $transport->setConfig($live);
+        $queue->flush();
+        self::assertSame(['f1'], $this->sentKeys());
+        $queue->close();
+    }
+
     public function testTheQueueHoldsAtMostAThousandExposuresAndDropsTheRestWithOneWarning(): void
     {
         $this->bareFlags(null);
