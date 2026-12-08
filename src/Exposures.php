@@ -44,6 +44,7 @@ final class Exposures
     private bool $warned = false;
     private bool $warnedFull = false;
     private int $queued = 0;
+    private int $unconfirmed = 0;
     private readonly ?\Closure $finishRequest;
     private readonly \Closure $pid;
     private int $owner;
@@ -138,6 +139,8 @@ final class Exposures
         foreach ($this->groups as $group) {
             $left += count($group['items']);
         }
+        $left += $this->unconfirmed;
+        $this->unconfirmed = 0;
         if ($left === 0) {
             return;
         }
@@ -169,7 +172,12 @@ final class Exposures
             } catch (\Throwable $e) {
                 $unreachable = $this->failed($e);
                 if ($unreachable) {
-                    $this->groups[$id]['items'] = $group['items'];
+                    // A timeout does not say the request failed, and ingestion has no idempotency key
+                    // (ARCHITECTURE.md "Delivery is at-least-once"): the chunk in flight is dropped,
+                    // never resent. Only the chunks after it stay queued (Beso, 2026-12-08).
+                    $this->groups[$id]['items'] = array_slice($group['items'], count($chunk));
+                    $this->queued -= count($chunk);
+                    $this->unconfirmed += count($chunk);
 
                     return false;
                 }
@@ -232,6 +240,7 @@ final class Exposures
         }
         $this->owner = $pid;
         $this->groups = [];
+        $this->unconfirmed = 0;
         $this->queued = 0;
         unset(self::$pending[spl_object_id($this)]);
     }

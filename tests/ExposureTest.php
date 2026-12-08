@@ -360,7 +360,7 @@ final class ExposureTest extends TestCase
         $this->awaitSlowReply();
     }
 
-    public function testATimeoutKeepsTheQueueForTheNextFlush(): void
+    public function testATimedOutChunkIsNeverResent(): void
     {
         $this->expectChoose($this->twelveServed());
         $flags = $this->intempt(['flagTimeout' => 0.2])->allFlags(new FlagContext(userId: 'u-1'));
@@ -374,7 +374,7 @@ final class ExposureTest extends TestCase
         self::assertCount(1, $this->sentExposures());
 
         $this->intempt?->flush();
-        self::assertSame(['f1', 'f2', 'f3', 'f1', 'f2', 'f3'], $this->sentKeys());
+        self::assertSame(['f1', 'f2', 'f3'], $this->sentKeys());
     }
 
     public function testTheQueueHoldsAtMostAThousandExposuresAndDropsTheRestWithOneWarning(): void
