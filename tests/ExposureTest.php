@@ -89,9 +89,19 @@ final class ExposureTest extends TestCase
     }
 
     /** The fake server is single-threaded: the next request waits until a delayed reply is out. */
+    /**
+     * The fake server answers one request at a time. A slow expose reply holds it for its whole
+     * delay, and the next test's /v1/choose then times out behind it, so no exposure is queued
+     * (CI test (8.4), run 48063696531). Wait for the request to arrive, then out its 1.5 s reply;
+     * a sleep counted from the flush instead races a loaded runner.
+     */
     private function awaitSlowReply(): void
     {
-        usleep(1_400_000);
+        $deadline = microtime(true) + 6.0;
+        while ($this->sentExposures() === [] && microtime(true) < $deadline) {
+            usleep(20_000);
+        }
+        usleep(1_600_000);
     }
 
     /** @param (\Closure(): void)|null $finishRequest */
