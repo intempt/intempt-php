@@ -25,10 +25,7 @@ final class FlagLoggerTest extends TestCase
         self::server()->expect(503, '{}');
 
         $client = new Intempt([
-            'org' => self::ORG,
-            'project' => self::PROJECT,
-            'apiKey' => self::API_KEY,
-            'sourceId' => self::SOURCE,
+            'token' => self::TOKEN,
             'host' => self::server()->host(),
             'scheme' => 'http',
             // No 'logger' key, deliberately.

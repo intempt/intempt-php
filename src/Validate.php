@@ -18,6 +18,18 @@ namespace Intempt;
 
 final class Validate
 {
+    /** C-SDK-VISITOR-KEY: sha256 hex of the userId, else the profileId; null when neither is present. */
+    public static function visitorKey(mixed $userId, mixed $profileId): ?string
+    {
+        foreach ([$userId, $profileId] as $id) {
+            if (self::present($id)) {
+                return hash('sha256', $id);
+            }
+        }
+
+        return null;
+    }
+
     public static function present(mixed $value): bool
     {
         return is_string($value) && trim($value) !== '';

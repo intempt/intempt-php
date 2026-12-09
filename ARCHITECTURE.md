@@ -30,19 +30,20 @@ Identical across all three, allowing for language idiom (`snake_case` in Python,
 
 | call | endpoint |
 | ---- | -------- |
-| `track(event, options)` | `POST …/sources/{sourceId}/track` |
+| `track(event, options)` | `POST /v1/track` |
 | `track_batch(events)` | same, chunked at `max_request_events` |
 | `identify(options)` | same, reserved event `Identify` |
 | `group(options)` | same, reserved event `Identify` |
-| `consent.grant(options)` / `consent.revoke(options)` | `POST …/consents/data` |
-| `ecommerce.product_viewed / added_to_cart / ordered` | `POST …/track` |
-| `recommend(options)` | `POST …/feeds/{feedId}/data` |
+| `consent.grant(options)` / `consent.revoke(options)` | `POST /v1/consents/data` |
+| `ecommerce.product_viewed / added_to_cart / ordered` | `POST /v1/track` |
+| `recommend(options)` | `POST /v1/feeds/{feedId}/data` |
 | `opt_in()` / `opt_out()` / `is_opted_in()` | — |
 | `flush()` / `close()` | — |
 | `set_config(patch)` / `config` / `buffered` | — |
 
-Base path is `{path}/v1/{org}/projects/{project}`. Without a `source_id` the track
-path is `…/track` rather than `…/sources/{id}/track`.
+Every route is `{path}/v1/<route>` with `Authorization: Source <token>`; the gateway
+resolves org, project and source from the token. PHP also has `choose` (`POST /v1/choose`),
+flags (read from its answer) and batched exposure (`POST /v1/expose`).
 
 ### Deliberately absent
 

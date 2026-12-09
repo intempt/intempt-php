@@ -53,10 +53,7 @@ final class ExampleAppTest extends TestCase
         $command = sprintf('exec php -S 127.0.0.1:%d %s', self::$appPort, escapeshellarg($app));
 
         $env = [
-            'INTEMPT_ORG' => self::ORG,
-            'INTEMPT_PROJECT' => self::PROJECT,
-            'INTEMPT_API_KEY' => self::API_KEY,
-            'INTEMPT_SOURCE_ID' => self::SOURCE,
+            'INTEMPT_SOURCE_TOKEN' => self::TOKEN,
             'INTEMPT_FEED_ID' => '5292',
             // The sample defaults to api.intempt.com; these point it at the
             // test server. A sample that cannot be pointed elsewhere cannot be
@@ -102,7 +99,6 @@ final class ExampleAppTest extends TestCase
         ]);
         $raw = curl_exec($ch);
         $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        curl_close($ch);
 
         return [$status, json_decode((string) $raw, true) ?: []];
     }
@@ -160,7 +156,7 @@ final class ExampleAppTest extends TestCase
 
         $consent = array_values(array_filter(
             self::server()->requests(),
-            static fn (array $r) => str_ends_with($r['path'], '/consents/data')
+            static fn (array $r) => $r['path'] === '/v1/consents/data'
         ));
         self::assertNotEmpty($consent);
         self::assertSame('reject', $consent[0]['body']['action']);

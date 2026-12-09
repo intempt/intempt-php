@@ -25,9 +25,7 @@ final class TransportTest extends TestCase
     private function config(array $overrides = []): Config
     {
         return Config::resolve($overrides + [
-            'org' => self::ORG,
-            'project' => self::PROJECT,
-            'apiKey' => self::API_KEY,
+            'token' => self::TOKEN,
             'host' => self::server()->host(),
             'scheme' => 'http',
             'logger' => $this->logger,
@@ -220,9 +218,7 @@ final class TransportTest extends TestCase
     {
         // Port 1 on loopback: nothing listens, so the connection is refused.
         $config = Config::resolve([
-            'org' => self::ORG,
-            'project' => self::PROJECT,
-            'apiKey' => self::API_KEY,
+            'token' => self::TOKEN,
             'host' => '127.0.0.1:1',
             'scheme' => 'http',
             'timeout' => 2.0,
@@ -436,7 +432,7 @@ final class TransportTest extends TestCase
         self::assertSame('application/json', $request['headers']['content-type']);
         self::assertStringStartsWith('intempt-php/', $request['headers']['x-intempt-lib']);
         self::assertSame(
-            'Basic ' . base64_encode('pfx0123456789abcdef:sec0123456789abcdef'),
+            'Source ' . self::TOKEN,
             $request['headers']['authorization']
         );
         self::assertSame(['a' => 1], $request['body']);

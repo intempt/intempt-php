@@ -54,13 +54,6 @@ final class Consent
         $this->client->assertOpen();
 
         $config = $this->client->config();
-        if (Validate::present($profileId) && $config->sourceId === null) {
-            throw new IntemptConfigException(
-                'consent: sourceId must be configured to record consent by profileId; '
-                . 'pass userId instead, or set sourceId on the client'
-            );
-        }
-
         $raw = $options['timestamp'] ?? null;
         $millis = $raw !== null ? Validate::timestamp($raw) : Validate::nowMs();
 
@@ -81,12 +74,8 @@ final class Consent
             'method' => $options['method'] ?? null,
             'deviceInfo' => $options['deviceInfo'] ?? null,
             'source' => 'PHP tracker',
-            // (string), never (int): a 19-digit snowflake loses precision.
-            'sourceId' => Validate::present($profileId) && $config->sourceId !== null
-                ? (string) $config->sourceId
-                : null,
         ]);
 
-        return $this->client->deliverRecord($config->projectPath('/consents/data'), $body);
+        return $this->client->deliverRecord($config->route('consents/data'), $body);
     }
 }

@@ -10,22 +10,19 @@ drift from the SDK without turning something red.
 
 ## Credentials
 
-Both read the same environment. `INTEMPT_ORG`, `INTEMPT_PROJECT` and
-`INTEMPT_API_KEY` are required; the rest are optional.
+Both read the same environment. `INTEMPT_SOURCE_TOKEN` is required; the rest are
+optional.
 
 ```bash
-export INTEMPT_ORG=my-org
-export INTEMPT_PROJECT=my-project
-export INTEMPT_API_KEY='prefix.secret'
-export INTEMPT_SOURCE_ID=684508596718616576   # optional, but recommended
-export INTEMPT_FEED_ID=5292                   # optional, enables recommend
+export INTEMPT_SOURCE_TOKEN=abcdefghjkmnpqrstvwxyz01   # the 24-character token of your source
+export INTEMPT_FEED_ID=5292                            # optional, enables recommend
 ```
 
-`INTEMPT_SOURCE_ID` is a 19-digit number. Keep it a string — a numeric round trip
-loses the last digits and addresses a different source with no error.
+The token is the only credential: the gateway resolves organisation, project and
+source from it. Init refuses anything else.
 
 Set `zend.exception_ignore_args=1` in production. PHP copies call arguments into
-every stack trace, so the `new Intempt(['apiKey' => …])` frame carries the key
+every stack trace, so the `new Intempt(['token' => …])` frame carries the token
 into every later exception. No SDK can fix that from the inside.
 
 ## bare/send.php
@@ -34,8 +31,8 @@ into every later exception. No SDK can fix that from the inside.
 php examples/bare/send.php
 ```
 
-Sends eight requests and exits: identify, track, group, three commerce calls, a
-consent record, and the feed read when `INTEMPT_FEED_ID` is set. Every call sends
+Sends its requests and exits: identify, track, group, three commerce calls, a
+consent record, the flag and choose reads, and the feed read when `INTEMPT_FEED_ID` is set. Every call sends
 one request and returns when the server answers, so the events are in the console
 by the time it exits.
 
