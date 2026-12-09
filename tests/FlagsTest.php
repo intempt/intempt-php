@@ -1,7 +1,7 @@
 <?php
 
 /**
- * The flag routes (F32) and the request each one carries.
+ * Flag reads ride on POST /v1/choose (F32) and the request they carry.
  *
  * Asserted on the REQUEST, not only on a canned reply: `device => 'all'` could once be deleted with
  * the suite green while every flag in production read its default, because the service turns a null
@@ -25,21 +25,16 @@ final class FlagsTest extends TestCase
         return new FlagContext(userId: 'u-1', profileId: 'p-1');
     }
 
-    private function path(string $route): string
+    /** @param array<string, array<string, mixed>> $flags */
+    private function expectFlags(array $flags): void
     {
-        return sprintf('/v1/%s/projects/%s%s', self::ORG, self::PROJECT, $route);
+        self::server()->expect(200, json_encode(['choices' => [], 'flags' => $flags], JSON_THROW_ON_ERROR));
     }
 
     /** @param array<string, mixed> $flag */
-    private function expectFlag(array $flag): void
+    private function expectFlag(string $key, array $flag): void
     {
-        self::server()->expect(200, json_encode($flag, JSON_THROW_ON_ERROR));
-    }
-
-    /** @param list<array<string, mixed>> $flags */
-    private function expectAll(array $flags): void
-    {
-        self::server()->expect(200, json_encode(['flags' => $flags], JSON_THROW_ON_ERROR));
+        $this->expectFlags([$key => $flag]);
     }
 
     /** @return array<string, mixed> */
@@ -51,85 +46,81 @@ final class FlagsTest extends TestCase
         return $body;
     }
 
-    // -- variation reads /flags/evaluate -------------------------------------
+    // -- variation reads /v1/choose -------------------------------------------
 
-    public function testVariationSendsOneKeyTheIdentificationAndTheDeviceAndNothingElse(): void
+    public function testVariationSendsTheIdentificationTheDeviceAndExposureFalseAndNothingElse(): void
     {
-        $this->expectFlag(['key' => 'checkout_v2', 'value' => 'x']);
+        $this->expectFlag('checkout_v2', ['value' => 'x']);
         $this->client()->variation('checkout_v2', $this->context(), 'x');
 
         $request = self::server()->requests()[0];
         self::assertSame('POST', $request['method']);
-        self::assertSame($this->path('/flags/evaluate'), $request['path']);
+        self::assertSame('/v1/choose', $request['path']);
         self::assertSame([
             'identification' => [
                 'userId' => 'u-1',
                 'profileId' => 'p-1',
-                'sourceId' => self::SOURCE,
             ],
             'device' => 'all',
-            'key' => 'checkout_v2',
+            'exposure' => false,
         ], $this->sentBody());
     }
 
-    public function testTheSourceIdIsSentAsAStringOfAllNineteenDigits(): void
+    public function testNoIdentificationSourceIdIsSent(): void
     {
-        $this->expectFlag(['key' => 'k', 'value' => 'x']);
+        $this->expectFlag('k', ['value' => 'x']);
         $this->client()->variation('k', $this->context(), 'x');
 
-        self::assertSame(self::SOURCE, $this->sentBody()['identification']['sourceId']);
+        self::assertArrayNotHasKey('sourceId', $this->sentBody()['identification']);
     }
 
     public function testAnAbsentIdentifierIsOmittedRatherThanSentAsNull(): void
     {
-        $this->expectFlag(['key' => 'k', 'value' => 'x']);
+        $this->expectFlag('k', ['value' => 'x']);
         $this->client()->variation('k', new FlagContext(userId: 'u-1'), 'x');
 
-        self::assertSame(
-            ['userId' => 'u-1', 'sourceId' => self::SOURCE],
-            $this->sentBody()['identification']
-        );
+        self::assertSame(['userId' => 'u-1'], $this->sentBody()['identification']);
     }
 
-    public function testTheSessionIdIsSentTopLevelToEvaluate(): void
+    public function testTheSessionIdIsSentTopLevel(): void
     {
-        $this->expectFlag(['key' => 'k', 'value' => 'x']);
+        $this->expectFlag('k', ['value' => 'x']);
         $this->client()->variation('k', new FlagContext(userId: 'u-1', sessionId: 'sess-9'), 'x');
 
         self::assertSame('sess-9', $this->sentBody()['sessionId']);
     }
 
-    public function testVariationNeverCallsChooseApi(): void
+    public function testEveryFlagReadIsOneChooseRequestAndNothingElse(): void
     {
-        $this->expectFlag(['key' => 'k', 'value' => 'x']);
+        $this->expectFlag('k', ['value' => 'x']);
         $client = $this->client();
         $client->variation('k', $this->context(), 'x');
         $client->variationDetail('k', $this->context(), 'x', disableExposure: true);
         $client->allFlags($this->context());
 
         foreach (self::server()->requests() as $request) {
-            self::assertStringNotContainsString('choose-api', $request['path']);
+            self::assertSame('/v1/choose', $request['path']);
         }
         self::assertCount(3, self::server()->requests());
     }
 
     public function testReturnsTheServedValue(): void
     {
-        $this->expectFlag(['key' => 'checkout_v2', 'value' => true, 'reason' => 'targeted']);
+        $this->expectFlag('checkout_v2', ['value' => true, 'reason' => 'targeted']);
 
         self::assertTrue($this->client()->variation('checkout_v2', $this->context(), false));
     }
 
     public function testReturnsTheDefaultWhenNothingWasServed(): void
     {
-        $this->expectFlag(['key' => 'checkout_v2', 'value' => null, 'reason' => 'not_targeted']);
+        $this->expectFlag('checkout_v2', ['value' => null, 'reason' => 'not_targeted']);
 
         self::assertSame('fallback', $this->client()->variation('checkout_v2', $this->context(), 'fallback'));
     }
 
-    public function testReturnsTheDefaultOnFlagNotFound(): void
+    public function testReturnsTheDefaultWhenTheKeyIsNotInTheAnswer(): void
     {
-        self::server()->expect(404, '{"message":"Flag not found"}');
+        $this->expectFlag('other', ['value' => 1]);
 
         self::assertSame('safe', $this->client()->variation('never_created', $this->context(), 'safe'));
     }
@@ -141,80 +132,80 @@ final class FlagsTest extends TestCase
         self::assertSame('safe', $this->client()->variation('k', $this->context(), 'safe'));
     }
 
-    // -- disableExposure reads /flags/all with the one key --------------------
+    // -- disableExposure ------------------------------------------------------
 
-    public function testDisableExposureSendsTheOneKeyToFlagsAllAndReturnsItsValue(): void
+    public function testDisableExposureReadsTheSameRouteAndRecordsNoExposure(): void
     {
-        $this->expectAll([['key' => 'other', 'value' => 1], ['key' => 'k', 'value' => 'v']]);
-        $value = $this->client()->variation(
+        $this->expectFlags(['other' => ['value' => 1], 'k' => ['value' => 'v', 'variationId' => 5]]);
+        $client = $this->client();
+        $value = $client->variation(
             'k',
             new FlagContext(userId: 'u-1', sessionId: 'sess-9'),
             'd',
             disableExposure: true
         );
+        $client->flush();
 
         self::assertSame('v', $value);
-        self::assertSame($this->path('/flags/all'), self::server()->requests()[0]['path']);
+        self::assertCount(1, self::server()->requests());
+        self::assertSame('/v1/choose', self::server()->requests()[0]['path']);
         self::assertSame([
-            'identification' => ['userId' => 'u-1', 'sourceId' => self::SOURCE],
+            'identification' => ['userId' => 'u-1'],
             'device' => 'all',
-            'keys' => ['k'],
-        ], $this->sentBody(), 'no sessionId: /flags/all records nothing');
+            'sessionId' => 'sess-9',
+            'exposure' => false,
+        ], $this->sentBody());
     }
 
     public function testDisableExposureFalseIsTheSameAsOmittingIt(): void
     {
-        $this->expectFlag(['key' => 'k', 'value' => 'v']);
-        $this->client()->variation('k', $this->context(), 'd', disableExposure: false);
+        $this->expectFlag('k', ['value' => 'v', 'variationId' => 5]);
+        $client = $this->client();
+        $client->variation('k', $this->context(), 'd', disableExposure: false);
+        $client->flush();
 
-        self::assertSame($this->path('/flags/evaluate'), self::server()->requests()[0]['path']);
+        self::assertSame(
+            ['/v1/choose', '/v1/expose'],
+            array_map(static fn (array $r): string => $r['path'], self::server()->requests())
+        );
     }
 
-    // -- allFlags reads /flags/all without keys -------------------------------
+    // -- allFlags -------------------------------------------------------------
 
-    public function testAllFlagsSendsNoKeysAndMapsKeyToValue(): void
+    public function testAllFlagsMapsKeyToValue(): void
     {
-        $this->expectAll([
-            ['key' => 'a', 'value' => 1],
-            ['key' => 'b', 'value' => null, 'reason' => 'off'],
-            ['value' => 'no key'],
-            ['key' => '', 'value' => 'blank key'],
-            'not an object',
+        $this->expectFlags([
+            'a' => ['value' => 1],
+            'b' => ['value' => null, 'reason' => 'off'],
+            '' => ['value' => 'blank key'],
+            'c' => 'not an object',
         ]);
         $flags = $this->client()->allFlags(new FlagContext(userId: 'u-1', sessionId: 'sess-9'));
 
         self::assertInstanceOf(FlagMap::class, $flags);
         self::assertSame(['a' => 1, 'b' => null], $flags->toArray());
-        self::assertSame($this->path('/flags/all'), self::server()->requests()[0]['path']);
+        self::assertSame('/v1/choose', self::server()->requests()[0]['path']);
         self::assertSame([
-            'identification' => ['userId' => 'u-1', 'sourceId' => self::SOURCE],
+            'identification' => ['userId' => 'u-1'],
             'device' => 'all',
+            'sessionId' => 'sess-9',
+            'exposure' => false,
         ], $this->sentBody());
     }
 
     public function testAcceptsEveryCharacterTheServiceAllows(): void
     {
-        $this->expectFlag(['key' => 'Checkout_v2-B9', 'value' => 'served']);
+        $this->expectFlag('Checkout_v2-B9', ['value' => 'served']);
 
         self::assertSame('served', $this->client()->variation('Checkout_v2-B9', $this->context(), 'x'));
     }
 
-    public function testAcceptsAProfileOnlyContextWhenASourceIdIsConfigured(): void
+    public function testAcceptsAProfileOnlyContext(): void
     {
-        $this->expectFlag(['key' => 'k', 'value' => 'served']);
+        $this->expectFlag('k', ['value' => 'served']);
 
         self::assertSame('served', $this->client()->variation('k', new FlagContext(profileId: 'p-1'), 'x'));
-    }
-
-    public function testAcceptsAUserIdWithNoSourceIdConfigured(): void
-    {
-        $this->expectFlag(['key' => 'k', 'value' => 'served']);
-
-        self::assertSame(
-            'served',
-            $this->client(['sourceId' => null])->variation('k', new FlagContext(userId: 'u-1'), 'x')
-        );
-        self::assertSame(['userId' => 'u-1'], $this->sentBody()['identification']);
+        self::assertSame(['profileId' => 'p-1'], $this->sentBody()['identification']);
     }
 
     public function testThereIsNoAccountIdParameter(): void

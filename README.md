@@ -19,12 +19,7 @@ Requires PHP 8.1 or newer, with `ext-curl` and `ext-json`. No package dependenci
 ```php
 use Intempt\Intempt;
 
-$intempt = new Intempt([
-    'org' => 'my-org',
-    'project' => 'my-project',
-    'apiKey' => getenv('INTEMPT_API_KEY'),   // "<prefix>.<secret>"
-    'sourceId' => '684508596718616576',
-]);
+$intempt = new Intempt(getenv('INTEMPT_SOURCE_TOKEN'));   // the 24-character source token
 
 $intempt->track('purchase', [
     'userId' => 'user@example.com',
@@ -38,6 +33,9 @@ $feed = $intempt->recommend([
 ]);
 ```
 
+The token is the only credential: it is created with the source, it identifies your
+org, project and source, and every request sends it as `Authorization: Source <token>`.
+Use a **server** (backend) source and keep its token out of apps and pages.
 By default each call sends one request and returns when the server responds.
 
 ## API
@@ -45,21 +43,21 @@ By default each call sends one request and returns when the server responds.
 | call | returns | endpoint |
 | ---- | ------- | -------- |
 | `new Intempt($config)` | client | — |
-| `track($event, $options)` | `bool` | `POST …/track` |
-| `trackBatch($events)` | `bool` | `POST …/track`, chunked |
-| `identify($options)` | `bool` | `POST …/track` (reserved `Identify`) |
-| `group($options)` | `bool` | `POST …/track` (reserved `Identify`) |
-| `consent->grant($options)` | `bool` | `POST …/consents/data` |
-| `consent->revoke($options)` | `bool` | `POST …/consents/data` |
-| `ecommerce->productViewed($options)` | `void` | `POST …/track` |
-| `ecommerce->addedToCart($options)` | `void` | `POST …/track` |
-| `ecommerce->ordered($options)` | `void` | `POST …/track` |
-| `recommend($options)` | `mixed` | `POST …/feeds/{id}/data` |
-| `variation($key, $context, $default, $disableExposure = false)` | `mixed` | `POST …/flags/evaluate` (`…/flags/all` with `$disableExposure`) |
+| `track($event, $options)` | `bool` | `POST /v1/track` |
+| `trackBatch($events)` | `bool` | `POST /v1/track`, chunked |
+| `identify($options)` | `bool` | `POST /v1/track` (reserved `Identify`) |
+| `group($options)` | `bool` | `POST /v1/track` (reserved `Identify`) |
+| `consent->grant($options)` | `bool` | `POST /v1/consents/data` |
+| `consent->revoke($options)` | `bool` | `POST /v1/consents/data` |
+| `ecommerce->productViewed($options)` | `void` | `POST /v1/track` |
+| `ecommerce->addedToCart($options)` | `void` | `POST /v1/track` |
+| `ecommerce->ordered($options)` | `void` | `POST /v1/track` |
+| `recommend($options)` | `mixed` | `POST /v1/feeds/{id}/data` |
+| `variation($key, $context, $default, $disableExposure = false)` | `mixed` | `POST /v1/choose` (`flags` of the answer); exposure sent on read as `POST /v1/expose`, none with `$disableExposure` |
 | `variationDetail($key, $context, $default, $disableExposure = false)` | `FlagDetail` | as `variation` |
 | `boolVariation` / `stringVariation` / `numberVariation` / `jsonVariation` | typed value | as `variation` |
-| `allFlags($context)` | `FlagMap` | `POST …/flags/all`; first read of each served key queues `POST …/flags/expose`, sent after the response or by `flush()` |
-| `choose($context, $names, $groups, $disableExposure = false)` | `list<Choice>` | `POST …/optimization/choose-api` |
+| `allFlags($context)` | `FlagMap` | `POST /v1/choose`; first read of each served key queues one exposure for `POST /v1/expose`, sent after the response or by `flush()` |
+| `choose($context, $names, $groups, $disableExposure = false)` | `list<Choice>` | `POST /v1/choose` (always `exposure: false`); reading `$choice->body` queues the exposure |
 | `optIn()` / `optOut()` / `isOptedIn()` / `hasOptedOut()` | — | — |
 | `flush()` / `close()` | `array{sent, failed}` | — |
 | `setConfig($patch)` / `config()` / `buffered()` | — | — |
@@ -77,24 +75,18 @@ option as a `FlagError`, and `variationDetail()` says why: the server's `reason`
 `choose()` time out after `flagTimeout` (seconds, default 2), not `timeout`.
 `FlagsClient` is the same flag surface without the tracking client.
 
-**Flag cache and stream (F15, as in Node and Python).** Each client holds one
-`GET …/flags/stream` connection. While it is connected, an answer younger than 60 s is
-served from memory without asking, and the stream's `flags_changed` event drops the
-changed keys at once, so a kill reaches the next read. Without a connected stream every
-check asks the server. When a read fails (timeout, network, 5xx, 429, unreadable answer)
-the last answer for that key and person is served for up to 24 h with `reason: 'cached'`.
-At most 10,000 entries per client. PHP has no background thread, so the stream moves
-only when a flag read runs: each read first applies the events already received, then
-reconnects if a backoff (1 s doubling to 60 s) is due. A client's first read waits for
-the stream to open, so its answer can be served from memory: 0.5 s, then one immediate
-retry for another 0.5 s, never longer than `flagTimeout` in all; a stream silent for 45 s
-is dropped. The `flagStream` option (fixed at construction) turns it on or off; it defaults
-to on for the CLI SAPI (workers, queue consumers, RoadRunner, Swoole, ReactPHP) and off
-under PHP-FPM, CGI and mod_php, where a client ends with its request and every check
-asks the server. FrankenPHP worker mode is long-lived: pass `'flagStream' => true`.
-A read answered from memory sends no `/flags/evaluate`, so the server records no
-exposure for it, as in Node.
-`choose()` returns `[]` on a service problem and throws `IntemptConfigException` for a bad
+**Flags and exposure.** A flag read is one `POST /v1/choose`, sent with `exposure: false`; the
+value comes from the `flags` map of the answer, so a read always asks the server (there is no
+stream and no fresh cache). When a read fails (timeout, network, 5xx, 429, unreadable answer)
+the last answer for that key and person is served for up to 24 h with `reason: 'cached'`, at
+most 10,000 entries per client. The exposure is recorded when your code reads the value: a
+flag read queues one, `allFlags()` queues one per key you read from the map, and reading
+`$choice->body` queues one for that choice. Queued exposures go out as batched
+`POST /v1/expose` (at most 100 per request, one visitor per request) from `flush()`,
+`close()`, the next `allFlags()` and a shutdown hook that under PHP-FPM calls
+`fastcgi_finish_request()` first, so the response is not held. `$disableExposure` records
+nothing. A choice always carries its `body`, an empty string included.
+`choose()` returns `[]` on a service problem (a 401/403 also reaches `onFlagError` with kind `auth`) and throws `IntemptConfigException` for a bad
 context or name. `consent->grant` and
 `consent->revoke` are always sent at once, batch mode or not, and return `true` only when
 the server answered 2xx; a failure returns `false`, is logged at error level and reaches
@@ -103,13 +95,11 @@ the server answered 2xx; a failure returns `false`, is logged at error level and
 
 ## Identifiers
 
-`userId` and `accountId`. That is the whole list, and both are values you already
-own. The platform resolves identity from `userId` itself.
+`userId` and `accountId` on tracking calls; flag, choose and consent calls also take a
+`profileId`. The source is never sent: the gateway resolves it from the token.
 
-`profileId` and `masterId` are deliberately absent: `profileId` is the anonymous id
-the browser SDK mints on the device, and a server that invents one creates an orphan
-profile; `masterId` is assigned after identity resolution and cannot be read from a
-server.
+`masterId` is deliberately absent: it is assigned after identity resolution and cannot be
+read from a server.
 
 ## Batching, and the PHP caveat
 
@@ -155,14 +145,15 @@ delivery problem, in either mode (INT-7436, INT-7444).
 
 ## Credentials
 
-The SDK holds only the encoded credential — it is never a property on any object you
-can print, and it is redacted in `print_r`, `var_dump`, `var_export` and `__toString`.
+The SDK accepts one credential, the 24-character source token (lowercase letters and
+digits, no dots). It is held outside the object graph and is redacted in `print_r`,
+`var_dump`, `var_export`, `json_encode` and `__toString`. Org, project, API-key and
+long-token initialisation were removed in 5.0.0, and passing `org`, `project`, `apiKey`,
+`sourceId` or `flagStream` throws.
 
 **Set `zend.exception_ignore_args=1` in production.** PHP copies call arguments into
-every stack trace, so your own `new Intempt(['apiKey' => …])` frame carries the key
-into every later exception, including `getTraceAsString()`. No SDK can fix that from
-the inside. `tests/CredentialGuardTest.php` proves both halves: what the SDK redacts,
-and what only that ini setting removes.
+every stack trace, so your own `new Intempt('…')` frame carries the token into every
+later exception, including `getTraceAsString()`. No SDK can fix that from the inside.
 
 ## Timestamps
 

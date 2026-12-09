@@ -1,5 +1,44 @@
 # Changelog
 
+## 5.0.0 — 2026-12-06
+
+### Changed — breaking
+
+- **Init takes only the short source token** (C-7.2b, plan.md Decisions 6 Dec): the 24-character
+  lowercase Crockford base32 token created with the source, as `new Intempt($token)` or
+  `['token' => $token]`. It is validated on init and sent as `Authorization: Source <token>`.
+  `org`, `project`, `apiKey`, `sourceId` and `flagStream` are no longer options and throw by name;
+  the API-key and long `a.b.c` token credentials (`ApiKeyCredentials`, `parseClaims`) are removed.
+  `Config::$org`, `$project`, `$sourceId`, `$flagStream` and `projectPath()` are gone; `Config::route()`
+  replaces the path builder.
+- **Every call goes to a short per-call path**, with no org, project or `sourceId` in path or body:
+  `POST /v1/track` (body `{track:[...]}` unchanged), `POST /v1/choose`, `POST /v1/expose`,
+  `POST /v1/feeds/{feedId}/data`, `POST /v1/consents/data`. The old `/v1/{org}/projects/...` routes
+  are no longer used by this version; installed 4.x clients are unaffected.
+- **Flags ride on `/v1/choose`.** `variation()`, `variationDetail()`, the typed calls and
+  `allFlags()` read the `flags` map of the choose answer (`{key: {value, valueType, variationId,
+  variant}}`), always with `exposure: false`. `/flags/evaluate`, `/flags/all`, `/flags/expose` and
+  `/flags/stream` are not called. There is no stream and no fresh cache, so every read asks the
+  server; the 24 h last-known cache still covers an outage.
+- **Exposure is recorded on read.** A flag read, a key read from the `allFlags()` map and a
+  `Choice::$body` read each queue one exposure, sent as batched `POST /v1/expose` (at most 100 per
+  request) by `flush()`, `close()`, the next `allFlags()` and the exit hook. `$disableExposure`
+  records nothing. `choose()` always sends `exposure: false`.
+- **`Choice` carries its body always** (an empty string included) and exposes it through a magic
+  `body` property so the read can record the exposure; `name` comes from `selectorName` when the
+  answer has it. `profileId` no longer needs a `sourceId` anywhere, since there is none.
+
+### Removed
+
+- `ApiKeyCredentials`, `FlagStream`, `SseStream`, `StreamHandle`, the `flagStream` option and the
+  `Transport::openStream()` method.
+
+### Not verified live
+
+`/v1/track` was checked against the local gateway; `/v1/choose`, `/v1/expose`, `/v1/feeds` and
+`/v1/consents` are not on the gateway yet and are covered by a loopback test server scripted from
+the contract.
+
 ## 4.0.0 — 2026-12-02
 
 ### Changed — breaking

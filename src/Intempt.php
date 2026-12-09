@@ -38,12 +38,13 @@ final class Intempt
     private bool $optedIn = true;
     private bool $closed = false;
     private readonly Flags $flags;
+    private readonly Exposures $exposures;
     private readonly Choose $choose;
 
-    /** @param array<string, mixed> $options */
-    public function __construct(array $options)
+    /** @param array<string, mixed>|string $options A config array, or a per-source token. */
+    public function __construct(array|string $options)
     {
-        $this->config = Config::resolve($options);
+        $this->config = Config::resolve(is_string($options) ? ['token' => $options] : $options);
         $this->transport = new Transport($this->config, $this->config->credentials);
         $this->delivery = new Delivery(
             $this->config->logger(),
@@ -60,8 +61,9 @@ final class Intempt
             );
         }
 
-        $this->flags = new Flags($this->transport, fn (): Config => $this->config);
-        $this->choose = new Choose($this->transport, fn (): Config => $this->config);
+        $this->exposures = new Exposures($this->transport, fn (): Config => $this->config);
+        $this->flags = new Flags($this->transport, fn (): Config => $this->config, $this->exposures);
+        $this->choose = new Choose($this->transport, fn (): Config => $this->config, $this->exposures);
         $this->consent = new Consent($this);
         $this->ecommerce = new Ecommerce($this);
     }
@@ -187,12 +189,13 @@ final class Intempt
             'fields' => array_values($fields),
             'limit' => $limit,
             'productId' => $options['productId'] ?? null,
-            'sourceId' => $this->config->sourceId !== null ? (string) $this->config->sourceId : null,
         ]);
 
         return $this->transport->post(
-            $this->config->projectPath('/feeds/' . rawurlencode($feedId) . '/data'),
-            $body
+            $this->config->route('feeds/' . rawurlencode($feedId) . '/data'),
+            $body,
+            null,
+            Validate::visitorKey($options['userId'] ?? null, null)
         );
     }
 
@@ -397,7 +400,7 @@ final class Intempt
     public function flush(): array
     {
         $result = $this->buffer?->flush() ?? ['sent' => 0, 'failed' => 0];
-        $this->flags->flush();
+        $this->exposures->flush();
 
         return $result;
     }
@@ -415,7 +418,7 @@ final class Intempt
         }
         $result = $this->buffer?->close() ?? ['sent' => 0, 'failed' => 0];
         $this->closed = true;
-        $this->flags->close();
+        $this->exposures->close();
         $this->transport->close();
 
         return $result;
@@ -462,21 +465,6 @@ final class Intempt
         return Validate::nonBlank($event, $method, 'event');
     }
 
-    private function trackPath(): string
-    {
-        $sourceId = $this->config->sourceId;
-        if ($sourceId !== null && $sourceId !== '') {
-            return $this->config->projectPath('/sources/' . rawurlencode($sourceId) . '/track');
-        }
-
-        return $this->config->projectPath('/track');
-    }
-
-    /**
-     * @param array<string, mixed> $options
-     *
-     * @return array<string, mixed>
-     */
     private function buildEvent(string $name, array $options): array
     {
         $raw = $options['timestamp'] ?? null;
@@ -598,6 +586,6 @@ final class Intempt
 
             return;
         }
-        $this->transport->post($this->trackPath(), ['track' => $events]);
+        $this->transport->post($this->config->route('track'), ['track' => $events]);
     }
 }

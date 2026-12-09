@@ -26,6 +26,7 @@ final class Choose
     public function __construct(
         private readonly Transport $transport,
         private readonly \Closure $config,
+        private readonly Exposures $exposures,
     ) {
     }
 
@@ -41,16 +42,18 @@ final class Choose
 
         try {
             $reply = $this->transport->post(
-                $config->projectPath('/optimization/choose-api'),
-                $this->request($context, $config, $names, $groups, $disableExposure),
+                $config->route('choose'),
+                $this->request($context, $names, $groups),
                 // A render-path read: it falls back to [] as fast as a flag read does (D19).
-                $config->flagTimeout
+                $config->flagTimeout,
+                Validate::visitorKey($context->userId, $context->profileId)
             );
         } catch (\Throwable $e) {
             $status = $e instanceof IntemptApiException ? $e->status : null;
             $message = sprintf('[intempt] choose: request failed, returning no choices (%s)', $e->getMessage());
             if ($status === 401 || $status === 403) {
                 $config->logger()->error($message);
+                $this->notifyAuthFailure($config, $status);
             } else {
                 $config->logger()->warning($message);
             }
@@ -67,35 +70,63 @@ final class Choose
 
         $out = [];
         foreach ($choices as $row) {
-            if (!is_array($row) || !is_string($row['name'] ?? null)) {
+            $name = is_array($row) ? ($row['selectorName'] ?? $row['name'] ?? null) : null;
+            if (!is_string($name)) {
                 continue;
             }
+            $experienceId = is_int($row['experienceId'] ?? null) ? $row['experienceId'] : null;
+            $variantId = is_int($row['variantId'] ?? null) ? $row['variantId'] : null;
             $out[] = new Choice(
-                $row['name'],
+                $name,
                 is_string($row['group'] ?? null) ? $row['group'] : null,
-                $row['body'] ?? null,
-                is_int($row['experienceId'] ?? null) ? $row['experienceId'] : null,
-                is_int($row['variantId'] ?? null) ? $row['variantId'] : null,
+                $row['body'] ?? '',
+                $experienceId,
+                $variantId,
                 is_string($row['reason'] ?? null) ? $row['reason'] : null,
+                $disableExposure || $experienceId === null || $variantId === null
+                    ? null
+                    : fn () => $this->exposures->add(
+                        Validate::compact([
+                            'identification' => Validate::compact([
+                                'userId' => $context->userId,
+                                'profileId' => $context->profileId,
+                            ]),
+                            'sessionId' => $context->sessionId,
+                        ]),
+                        ['experienceId' => $experienceId, 'variantId' => $variantId]
+                    ),
             );
         }
 
         return $out;
     }
 
+    /** C-SDK-CHOOSE-AUTH: a bad token is audible to the caller's hook, as it is on the flag path. */
+    private function notifyAuthFailure(Config $config, int $status): void
+    {
+        $hook = $config->onFlagError;
+        if ($hook === null) {
+            return;
+        }
+        try {
+            $hook(new FlagError(null, 'auth', $status));
+        } catch (\Throwable $hookError) {
+            $config->logger()->error('[intempt] onFlagError hook threw; ignored', [
+                'error' => $hookError->getMessage(),
+            ]);
+        }
+    }
+
     /**
-     * The flag routes' identity rule: a non-blank userId, or a profileId with a configured sourceId.
+     * The identity rule: a non-blank userId or profileId (the gateway supplies the source).
      * The service answers anything else with an error this call would turn into [], so it raises.
      *
      * @param array<string, list<mixed>|null> $lists
      */
     private function validate(ChooseContext $context, Config $config, array $lists): void
     {
-        if (!Validate::present($context->userId)
-            && !(Validate::present($context->profileId) && $config->sourceId !== null)) {
-            throw new IntemptConfigException(
-                'choose: context needs either userId, or profileId together with a sourceId configured on the client'
-            );
+        if (!Validate::present($context->userId) && !Validate::present($context->profileId)) {
+            throw new IntemptConfigException('choose: context needs a userId or a profileId');
         }
         foreach ($lists as $field => $values) {
             foreach ($values ?? [] as $value) {
@@ -120,24 +151,18 @@ final class Choose
      * @param list<string>|null $groups
      * @return array<string, mixed>
      */
-    private function request(
-        ChooseContext $context,
-        Config $config,
-        ?array $names,
-        ?array $groups,
-        bool $disableExposure,
-    ): array {
+    private function request(ChooseContext $context, ?array $names, ?array $groups): array
+    {
         return Validate::compact([
             'identification' => Validate::compact([
                 'userId' => $context->userId,
                 'profileId' => $context->profileId,
-                'sourceId' => $config->sourceId,
             ]),
             'names' => $names === null ? null : array_values($names),
             'groups' => $groups === null ? null : array_values($groups),
             'device' => 'all',
             'sessionId' => $context->sessionId,
-            'exposure' => $disableExposure ? false : null,
+            'exposure' => false,
         ]);
     }
 }

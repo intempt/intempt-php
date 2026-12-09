@@ -5,10 +5,7 @@
  *
  * Run it against a real project:
  *
- *     export INTEMPT_ORG=my-org
- *     export INTEMPT_PROJECT=my-project
- *     export INTEMPT_API_KEY='prefix.secret'
- *     export INTEMPT_SOURCE_ID=684508596718616576
+ *     export INTEMPT_SOURCE_TOKEN=abcdefghjkmnpqrstvwxyz01   # the 24-character token of your source
  *     export INTEMPT_FEED_ID=5292          # optional, enables /recommend
  *     php -S 127.0.0.1:8080 examples/basic/app.php
  *
@@ -71,24 +68,15 @@ use Intempt\IntemptConfigException;
 
 function build_client(): Intempt
 {
-    $missing = [];
-    foreach (['INTEMPT_ORG', 'INTEMPT_PROJECT', 'INTEMPT_API_KEY'] as $name) {
-        if ((getenv($name) ?: '') === '') {
-            $missing[] = $name;
-        }
-    }
-    if ($missing !== []) {
+    if ((getenv('INTEMPT_SOURCE_TOKEN') ?: '') === '') {
         http_response_code(500);
         header('Content-Type: application/json');
-        echo json_encode(['error' => 'missing environment: ' . implode(', ', $missing)]);
+        echo json_encode(['error' => 'missing environment: INTEMPT_SOURCE_TOKEN']);
         exit;
     }
 
     return new Intempt([
-        'org' => getenv('INTEMPT_ORG'),
-        'project' => getenv('INTEMPT_PROJECT'),
-        'apiKey' => getenv('INTEMPT_API_KEY'),
-        'sourceId' => getenv('INTEMPT_SOURCE_ID') ?: null,
+        'token' => getenv('INTEMPT_SOURCE_TOKEN'),
         // host and scheme come from the environment so this sample can be
         // pointed at a local server. A sample you cannot point elsewhere is a
         // sample nobody can test, including its author.

@@ -16,24 +16,18 @@ final class Config
     public const DEFAULT_HOST = 'api.intempt.com';
 
     /** Options fixed at construction because the curl handle is built once. */
+    /** Options of the 4.x SDK, refused by name rather than ignored. */
+    private const REMOVED = ['org', 'project', 'apiKey', 'sourceId', 'flagStream'];
+
     private const FIXED = [
-        'org', 'project', 'apiKey', 'sourceId', 'batch', 'keepAlive', 'flagStream',
+        'token', 'batch', 'keepAlive',
         // The delivery policy holds it from construction, the same as the buffer.
         'onDeliveryFailure',
     ];
 
     public function __construct(
-        public readonly string $org,
-        public readonly string $project,
-        /**
-         * The credential, never the raw key.
-         *
-         * This used to be `public readonly string $apiKey`, which meant
-         * print_r() or var_dump() of a Config — or of a client holding one —
-         * printed the secret in full. Holding only the encoded form removes the
-         * one leak the SDK actually controls.
-         */
-        public readonly ApiKeyCredentials $credentials,
+        /** The credential, never the raw token: print_r() or var_dump() of a Config must not leak it. */
+        public readonly Credentials $credentials,
         public readonly string $host = self::DEFAULT_HOST,
         public readonly ?int $port = null,
         public readonly string $scheme = 'https',
@@ -41,7 +35,6 @@ final class Config
         public readonly float $timeout = 10.0,
         public readonly bool $keepAlive = true,
         public readonly bool $debug = false,
-        public readonly ?string $sourceId = null,
         public readonly ?BatchOptions $batch = null,
         public readonly int $maxRequestEvents = 50,
         public readonly ?Logger $logger = null,
@@ -51,27 +44,13 @@ final class Config
         public readonly ?\Closure $onFlagError = null,
         /** Seconds. Flag reads and choose() sit on the render path, so they give up long before tracking does (S11). */
         public readonly float $flagTimeout = 2.0,
-        /** One `/flags/stream` connection per client, gating the 60 s flag cache (F15). */
-        public readonly bool $flagStream = false,
     ) {
     }
 
-    /**
-     * The SAPIs whose process outlives a request: CLI workers, queue consumers, RoadRunner,
-     * Swoole, ReactPHP. Under FPM, CGI or mod_php a client ends with its request, so a stream
-     * would cost a connection per request and would rarely be connected before the request ends.
-     */
-    public static function streamsByDefault(string $sapi): bool
+    /** `<path prefix>/v1/<route>`: the gateway resolves org, project and source from the token. */
+    public function route(string $route): string
     {
-        return $sapi === 'cli' || $sapi === 'phpdbg';
-    }
-
-    public function projectPath(string $suffix): string
-    {
-        return $this->path
-            . '/v1/' . rawurlencode($this->org)
-            . '/projects/' . rawurlencode($this->project)
-            . $suffix;
+        return $this->path . '/v1/' . $route;
     }
 
     public function baseUrl(): string
@@ -91,30 +70,19 @@ final class Config
      */
     public static function resolve(array $options): self
     {
-        foreach (['org', 'project', 'apiKey'] as $name) {
-            $value = $options[$name] ?? null;
-            if (!is_string($value) || trim($value) === '') {
-                throw new IntemptConfigException(sprintf('Intempt: "%s" is required', $name));
+        foreach (self::REMOVED as $name) {
+            if (array_key_exists($name, $options)) {
+                throw new IntemptConfigException(sprintf(
+                    'Intempt: "%s" is no longer an option; init takes only the short source token',
+                    $name
+                ));
             }
         }
-
-        $sourceId = $options['sourceId'] ?? null;
-        if ($sourceId !== null) {
-            // (string), never (int). A 19-digit snowflake exceeds PHP's float
-            // precision on 32-bit builds and a numeric round trip silently
-            // addresses a different source.
-            $sourceId = (string) $sourceId;
-            if (trim($sourceId) === '') {
-                throw new IntemptConfigException(
-                    'Intempt: "sourceId" must not be empty when provided'
-                );
-            }
-            if (!self::isPositiveLong($sourceId)) {
-                throw new IntemptConfigException(
-                    'Intempt: "sourceId" must be a positive 64-bit integer, as a string of digits'
-                );
-            }
+        $token = $options['token'] ?? null;
+        if (!is_string($token)) {
+            throw new IntemptConfigException('Intempt: "token" is required and must be a string');
         }
+        $credentials = new SourceTokenCredentials($token);
 
         // Null means "not supplied, use the default". An explicit empty string
         // is a mistake and is refused rather than quietly becoming the default.
@@ -154,20 +122,13 @@ final class Config
             );
         }
 
-        $flagStream = $options['flagStream'] ?? self::streamsByDefault(PHP_SAPI);
-        if (!is_bool($flagStream)) {
-            throw new IntemptConfigException('flagStream must be a boolean');
-        }
-
         $logger = $options['logger'] ?? null;
         if ($logger !== null && !$logger instanceof Logger) {
             throw new IntemptConfigException('logger must implement Intempt\\Logger');
         }
 
         return new self(
-            org: $options['org'],
-            project: $options['project'],
-            credentials: new ApiKeyCredentials($options['apiKey']),
+            credentials: $credentials,
             host: $host,
             port: $port,
             scheme: $scheme,
@@ -175,14 +136,12 @@ final class Config
             timeout: (float) $timeout,
             keepAlive: (bool) ($options['keepAlive'] ?? true),
             debug: (bool) ($options['debug'] ?? false),
-            sourceId: $sourceId,
             batch: $batch,
             maxRequestEvents: $maxRequestEvents,
             logger: $logger,
             onDeliveryFailure: self::hook($options, 'onDeliveryFailure'),
             onFlagError: self::hook($options, 'onFlagError'),
             flagTimeout: $flagTimeout,
-            flagStream: $flagStream,
         );
     }
 
@@ -248,8 +207,6 @@ final class Config
         }
 
         return new self(
-            org: $this->org,
-            project: $this->project,
             credentials: $this->credentials,
             host: $host,
             port: $port,
@@ -258,7 +215,6 @@ final class Config
             timeout: (float) $timeout,
             keepAlive: $this->keepAlive,
             debug: (bool) ($patch['debug'] ?? $this->debug),
-            sourceId: $this->sourceId,
             batch: $this->batch,
             maxRequestEvents: $patch['maxRequestEvents'] ?? $this->maxRequestEvents,
             logger: $patch['logger'] ?? $this->logger,
@@ -267,21 +223,7 @@ final class Config
                 ? self::hook($patch, 'onFlagError')
                 : $this->onFlagError,
             flagTimeout: self::flagTimeout($patch['flagTimeout'] ?? $this->flagTimeout),
-            flagStream: $this->flagStream,
         );
-    }
-
-    /**
-     * The backend parses sourceId as a Java long and requires it > 0 (INT-7455).
-     *
-     * `\z`, not `$`: `$` also matches before a trailing newline. strcmp, not `<=`: two
-     * numeric strings compare as numbers, and past PHP_INT_MAX that is a lossy float compare.
-     * Equal-length digit strings order lexicographically exactly as numerically.
-     */
-    private static function isPositiveLong(string $value): bool
-    {
-        return preg_match('/^[1-9][0-9]{0,18}\z/', $value) === 1
-            && (strlen($value) < 19 || strcmp($value, '9223372036854775807') <= 0);
     }
 
     /**

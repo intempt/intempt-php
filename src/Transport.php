@@ -27,7 +27,7 @@ final class Transport
     /** @param (\Closure(): int)|null $pid */
     public function __construct(
         private Config $config,
-        private readonly ApiKeyCredentials $credentials,
+        private readonly Credentials $credentials,
         ?\Closure $pid = null,
     ) {
         $this->pid = $pid ?? static fn (): int => (int) getmypid();
@@ -78,7 +78,7 @@ final class Transport
      *
      * @throws IntemptApiException
      */
-    public function post(string $path, mixed $body, ?float $timeout = null): mixed
+    public function post(string $path, mixed $body, ?float $timeout = null, ?string $visitorKey = null): mixed
     {
         $seconds = $timeout ?? $this->config->timeout;
         if ($this->closed) {
@@ -107,6 +107,7 @@ final class Transport
                 'Authorization: ' . $this->credentials->authorizationHeader(),
                 'X-Intempt-Lib: intempt-php/' . Version::SDK,
                 'Expect:',
+                ...($visitorKey === null ? [] : ['X-Intempt-Session: ' . $visitorKey]),
             ],
         ]);
 
@@ -163,37 +164,6 @@ final class Transport
             // failure to report.
             return $bodyText;
         }
-    }
-
-    /**
-     * The `/flags/stream` connection, non-blocking: nothing moves until the handle is pumped.
-     *
-     * @param \Closure(): void $onOpen
-     * @param \Closure(string, string): void $onMessage
-     * @param \Closure(): void $onClose
-     * @param (\Closure(): float)|null $clock seconds
-     */
-    public function openStream(
-        string $path,
-        \Closure $onOpen,
-        \Closure $onMessage,
-        \Closure $onClose,
-        ?\Closure $clock = null,
-    ): StreamHandle {
-        return new SseStream(
-            $this->config->baseUrl() . $path,
-            [
-                'Accept: text/event-stream',
-                'Cache-Control: no-cache',
-                'Authorization: ' . $this->credentials->authorizationHeader(),
-                'X-Intempt-Lib: intempt-php/' . Version::SDK,
-            ],
-            $this->config->logger(),
-            $onOpen,
-            $onMessage,
-            $onClose,
-            $clock ?? static fn (): float => microtime(true),
-        );
     }
 
     public function close(): void

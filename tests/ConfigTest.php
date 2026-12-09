@@ -28,42 +28,14 @@ final class ConfigTest extends BaseTestCase
     private static function options(array $overrides = []): array
     {
         return $overrides + [
-            'org' => 'my-org',
-            'project' => 'my-project',
-            'apiKey' => 'prefix.secret',
+            'token' => TestCase::TOKEN,
         ];
-    }
-
-    // ---- required options ----
-
-    /** @return list<array{0: string, 1: mixed}> */
-    public static function missingRequired(): array
-    {
-        $cases = [];
-        foreach (['org', 'project', 'apiKey'] as $name) {
-            $cases[] = [$name, null];
-            $cases[] = [$name, ''];
-            $cases[] = [$name, '   '];
-            $cases[] = [$name, 123];
-        }
-
-        return $cases;
-    }
-
-    #[\PHPUnit\Framework\Attributes\DataProvider('missingRequired')]
-    public function testEachRequiredOptionIsRejected(string $name, mixed $value): void
-    {
-        $this->expectException(IntemptConfigException::class);
-        $this->expectExceptionMessage(sprintf('"%s" is required', $name));
-        Config::resolve(self::options([$name => $value]));
     }
 
     public function testTheHappyPathResolves(): void
     {
         $config = Config::resolve(self::options());
 
-        self::assertSame('my-org', $config->org);
-        self::assertSame('my-project', $config->project);
         self::assertSame(Config::DEFAULT_HOST, $config->host);
         self::assertSame('https', $config->scheme);
         self::assertNull($config->port);
@@ -72,72 +44,6 @@ final class ConfigTest extends BaseTestCase
         self::assertFalse($config->debug);
         self::assertSame(50, $config->maxRequestEvents);
         self::assertNull($config->batch);
-        self::assertNull($config->sourceId);
-    }
-
-    // ---- sourceId ----
-
-    public function testSourceIdIsKeptAsAStringSoNoDigitsAreLost(): void
-    {
-        // 19 digits: past float precision, so a numeric round trip addresses a
-        // different source with no error.
-        $config = Config::resolve(self::options(['sourceId' => '684508596718616576']));
-
-        self::assertSame('684508596718616576', $config->sourceId);
-    }
-
-    public function testANumericSourceIdIsCoercedToString(): void
-    {
-        $config = Config::resolve(self::options(['sourceId' => 12345]));
-
-        self::assertSame('12345', $config->sourceId);
-    }
-
-    public function testAnEmptySourceIdIsRejectedRatherThanTreatedAsAbsent(): void
-    {
-        $this->expectException(IntemptConfigException::class);
-        $this->expectExceptionMessage('"sourceId" must not be empty when provided');
-        Config::resolve(self::options(['sourceId' => '  ']));
-    }
-
-    public function testAnAbsentSourceIdStaysNull(): void
-    {
-        self::assertNull(Config::resolve(self::options())->sourceId);
-    }
-
-    /** @return array<string, array{mixed}> */
-    public static function notAPositiveLong(): array
-    {
-        return [
-            'letters' => ['abc'],
-            'trailing letter' => ['12a'],
-            'zero' => ['0'],
-            'leading zero' => ['01'],
-            'negative' => ['-5'],
-            'leading space' => [' 1'],
-            'trailing newline' => ["1\n"],
-            'decimal' => ['1.5'],
-            'Long.MAX + 1' => ['9223372036854775808'],
-            '20 digits' => ['12345678901234567890'],
-            'negative int' => [-5],
-        ];
-    }
-
-    // INT-7455: the backend parses sourceId as a positive Java long; anything else failed every
-    // call silently instead of failing construction.
-    #[\PHPUnit\Framework\Attributes\DataProvider('notAPositiveLong')]
-    public function testASourceIdThatIsNotAPositiveLongIsRejected(mixed $sourceId): void
-    {
-        $this->expectException(IntemptConfigException::class);
-        $this->expectExceptionMessage('"sourceId" must be a positive 64-bit integer');
-        Config::resolve(self::options(['sourceId' => $sourceId]));
-    }
-
-    public function testThePositiveLongBoundsAreAcceptedWithEveryDigit(): void
-    {
-        foreach (['1', '1841503112918048768', '9223372036854775807'] as $sourceId) {
-            self::assertSame($sourceId, Config::resolve(self::options(['sourceId' => $sourceId]))->sourceId);
-        }
     }
 
     // ---- host and port ----
@@ -382,25 +288,14 @@ final class ConfigTest extends BaseTestCase
 
     // ---- url building ----
 
-    public function testTheProjectPathCarriesOrgAndProject(): void
+    public function testARouteIsTheVersionedPathUnderThePrefix(): void
     {
-        $config = Config::resolve(self::options());
-
-        self::assertSame('/v1/my-org/projects/my-project/track', $config->projectPath('/track'));
+        self::assertSame('/v1/track', Config::resolve(self::options())->route('track'));
     }
 
-    public function testOrgAndProjectAreUrlEncoded(): void
+    public function testAPathPrefixLeadsTheRoute(): void
     {
-        $config = Config::resolve(self::options(['org' => 'a b/c', 'project' => 'd&e']));
-
-        self::assertSame('/v1/a%20b%2Fc/projects/d%26e/track', $config->projectPath('/track'));
-    }
-
-    public function testAPathPrefixLeadsTheProjectPath(): void
-    {
-        $config = Config::resolve(self::options(['path' => '/proxy']));
-
-        self::assertSame('/proxy/v1/my-org/projects/my-project/x', $config->projectPath('/x'));
+        self::assertSame('/proxy/v1/feeds/f1/data', Config::resolve(self::options(['path' => '/proxy']))->route('feeds/f1/data'));
     }
 
     // ---- merge ----
@@ -409,13 +304,9 @@ final class ConfigTest extends BaseTestCase
     public static function fixedOptions(): array
     {
         return [
-            ['org', 'other'],
-            ['project', 'other'],
-            ['apiKey', 'other.key'],
-            ['sourceId', '1'],
+            ['token', 'abcdefghjkmnpqrstvwxyz02'],
             ['batch', []],
             ['keepAlive', false],
-            ['flagStream', false],
         ];
     }
 
@@ -435,7 +326,7 @@ final class ConfigTest extends BaseTestCase
         $config = Config::resolve(self::options());
 
         $this->expectException(IntemptConfigException::class);
-        $config->merge(['sourceId' => null]);
+        $config->merge(['token' => null]);
     }
 
     public function testMergeReturnsANewConfigAndLeavesTheOriginalAlone(): void
@@ -501,7 +392,6 @@ final class ConfigTest extends BaseTestCase
         $logger = new RecordingLogger();
         $batch = new BatchOptions(size: 4, flushMs: 100, maxQueue: 9, flushOnExit: false);
         $config = Config::resolve(self::options([
-            'sourceId' => '99',
             'batch' => $batch,
             'keepAlive' => false,
             'logger' => $logger,
@@ -511,10 +401,7 @@ final class ConfigTest extends BaseTestCase
 
         $merged = $config->merge(['debug' => true]);
 
-        self::assertSame('my-org', $merged->org);
-        self::assertSame('my-project', $merged->project);
         self::assertSame($config->credentials, $merged->credentials);
-        self::assertSame('99', $merged->sourceId);
         self::assertSame($batch, $merged->batch);
         self::assertFalse($merged->keepAlive);
         self::assertSame($logger, $merged->logger);
@@ -541,65 +428,5 @@ final class ConfigTest extends BaseTestCase
         self::assertSame($config->timeout, $merged->timeout);
         self::assertSame($config->scheme, $merged->scheme);
         self::assertSame($config->debug, $merged->debug);
-    }
-
-    // ---- flagStream (F15) ----
-
-    public function testTheFlagStreamDefaultsToThisProcessKind(): void
-    {
-        self::assertSame(Config::streamsByDefault(PHP_SAPI), Config::resolve(self::options())->flagStream);
-        self::assertTrue(Config::resolve(self::options())->flagStream, 'the suite runs on the CLI SAPI');
-    }
-
-    /** @return list<array{0: string, 1: bool}> */
-    public static function sapis(): array
-    {
-        return [
-            ['cli', true],
-            ['phpdbg', true],
-            ['fpm-fcgi', false],
-            ['cgi-fcgi', false],
-            ['apache2handler', false],
-            ['litespeed', false],
-            ['frankenphp', false],
-            ['CLI', false],
-            ['', false],
-        ];
-    }
-
-    /**
-     * A request-scoped process (FPM, CGI, mod_php) ends its client with the request, so a stream
-     * there would cost a connection per request and never be connected long enough to vouch for
-     * an answer.
-     */
-    #[\PHPUnit\Framework\Attributes\DataProvider('sapis')]
-    public function testOnlyALongLivedSapiStreamsByDefault(string $sapi, bool $streams): void
-    {
-        self::assertSame($streams, Config::streamsByDefault($sapi));
-    }
-
-    public function testTheFlagStreamCanBeSetEitherWay(): void
-    {
-        self::assertFalse(Config::resolve(self::options(['flagStream' => false]))->flagStream);
-        self::assertTrue(Config::resolve(self::options(['flagStream' => true]))->flagStream);
-    }
-
-    public function testAnExplicitNullFlagStreamMeansTheDefault(): void
-    {
-        self::assertTrue(Config::resolve(self::options(['flagStream' => null]))->flagStream);
-    }
-
-    public function testAFlagStreamThatIsNotABooleanIsRejected(): void
-    {
-        $this->expectException(IntemptConfigException::class);
-        $this->expectExceptionMessage('flagStream must be a boolean');
-        Config::resolve(self::options(['flagStream' => 'yes']));
-    }
-
-    public function testMergeCarriesTheFlagStreamForward(): void
-    {
-        $config = Config::resolve(self::options(['flagStream' => false]));
-
-        self::assertFalse($config->merge(['timeout' => 3.0])->flagStream);
     }
 }
