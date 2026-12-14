@@ -16,6 +16,7 @@ jobs:
   # Cited by requirement id so the reference resolves: the rule's old numbering did not
   # exist in brain, and a CI job citing a dead reference cannot be checked by a reader.
   bucketing:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     name: Server-only bucketing
     runs-on: intempt-ubuntu-github-runner
     steps:
@@ -53,6 +54,7 @@ jobs:
           echo "the guard refuses a vacuous run, both shapes"
 
   test:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: intempt-ubuntu-github-runner
     strategy:
       fail-fast: false
@@ -78,6 +80,7 @@ jobs:
   mutation:
     # Pinned to one version on purpose: the mutants do not vary by runtime, so
     # running this across the matrix triples a multi-minute job for no signal.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: intempt-ubuntu-github-runner
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
