@@ -31,6 +31,7 @@ final class Choice implements \JsonSerializable
         public readonly ?int $experienceId = null,
         public readonly ?int $variantId = null,
         public readonly ?string $reason = null,
+        public readonly ?string $variantKey = null,
         private readonly ?\Closure $expose = null,
     ) {
         $this->pending = $expose !== null;
@@ -65,6 +66,7 @@ final class Choice implements \JsonSerializable
             'body' => $this->__get('body'),
             'experienceId' => $this->experienceId,
             'variantId' => $this->variantId,
+            'variantKey' => $this->variantKey,
             'reason' => $this->reason,
         ];
     }

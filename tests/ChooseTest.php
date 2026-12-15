@@ -122,18 +122,18 @@ final class ChooseTest extends TestCase
         self::assertNull($choices[0]->reason);
     }
 
-    public function testKeepsVariantIdExperienceIdAndReasonWhenTheServerSendsThem(): void
+    public function testKeepsVariantIdExperienceIdVariantKeyAndReasonWhenTheServerSendsThem(): void
     {
         self::server()->expect(200, json_encode(['choices' => [[
             'name' => 'hero', 'group' => 'g', 'body' => 1,
-            'experienceId' => 1003, 'variantId' => 1100, 'reason' => 'targeted',
+            'experienceId' => 1003, 'variantId' => 1100, 'variantKey' => 'hero-key-1', 'reason' => 'targeted',
         ], [
             'name' => 'typed-wrong', 'group' => 5, 'body' => 2,
-            'experienceId' => '1003', 'variantId' => '1100', 'reason' => 9,
+            'experienceId' => '1003', 'variantId' => '1100', 'variantKey' => 9, 'reason' => 9,
         ]]], JSON_THROW_ON_ERROR));
         $choices = $this->client()->choose(new ChooseContext(userId: 'u-1'), names: ['hero'], disableExposure: true);
 
-        self::assertEquals(new Choice('hero', 'g', 1, 1003, 1100, 'targeted'), $choices[0]);
+        self::assertEquals(new Choice('hero', 'g', 1, 1003, 1100, 'targeted', 'hero-key-1'), $choices[0]);
         self::assertEquals(new Choice('typed-wrong', null, 2), $choices[1]);
     }
 

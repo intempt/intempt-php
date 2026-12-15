@@ -76,6 +76,7 @@ final class Choose
             }
             $experienceId = is_int($row['experienceId'] ?? null) ? $row['experienceId'] : null;
             $variantId = is_int($row['variantId'] ?? null) ? $row['variantId'] : null;
+            $variantKey = is_string($row['variantKey'] ?? null) ? $row['variantKey'] : null;
             $out[] = new Choice(
                 $name,
                 is_string($row['group'] ?? null) ? $row['group'] : null,
@@ -83,6 +84,7 @@ final class Choose
                 $experienceId,
                 $variantId,
                 is_string($row['reason'] ?? null) ? $row['reason'] : null,
+                $variantKey,
                 $disableExposure || $experienceId === null || $variantId === null
                     ? null
                     : fn () => $this->exposures->add(
@@ -93,7 +95,13 @@ final class Choose
                             ]),
                             'sessionId' => $context->sessionId,
                         ]),
-                        ['experienceId' => $experienceId, 'variantId' => $variantId]
+                        $variantKey === null
+                            ? ['experienceId' => $experienceId, 'variantId' => $variantId]
+                            : [
+                                'experienceId' => $experienceId,
+                                'variantId' => $variantId,
+                                'variantKey' => $variantKey,
+                            ]
                     ),
             );
         }
