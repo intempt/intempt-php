@@ -168,6 +168,45 @@ final class ShortRoutesTest extends TestCase
         ], $expose[0]['body']);
     }
 
+    public function testReadingTheBodyForwardsTheVariantKey(): void
+    {
+        $this->reply(['choices' => [[
+            'name' => 'hero', 'group' => 'banner', 'body' => '<b>hi</b>',
+            'experienceId' => 11, 'variantId' => 22, 'variantKey' => 'hero-key-1',
+        ]]]);
+        $client = $this->client();
+        $choices = $client->choose(new ChooseContext(userId: 'u-1', sessionId: 's-1'));
+
+        self::assertSame('hero-key-1', $choices[0]->variantKey);
+        $choices[0]->body;
+        $client->flush();
+
+        $expose = $this->requestsTo('/v1/expose');
+        self::assertCount(1, $expose);
+        self::assertSame([
+            'identification' => ['userId' => 'u-1'],
+            'sessionId' => 's-1',
+            'exposures' => [[
+                'experienceId' => 11,
+                'variantId' => 22,
+                'variantKey' => 'hero-key-1',
+            ]],
+        ], $expose[0]['body']);
+    }
+
+    public function testAChoiceWithoutAVariantKeyKeepsTheExposureShape(): void
+    {
+        $this->reply();
+        $client = $this->client();
+        $choices = $client->choose(new ChooseContext(userId: 'u-1', sessionId: 's-1'));
+        $choices[0]->body;
+        $client->flush();
+
+        $expose = $this->requestsTo('/v1/expose');
+        self::assertCount(1, $expose);
+        self::assertSame(['experienceId' => 11, 'variantId' => 22], $expose[0]['body']['exposures'][0]);
+    }
+
     public function testDisableExposureReadsRecordNothing(): void
     {
         $this->reply();

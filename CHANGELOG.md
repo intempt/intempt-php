@@ -1,5 +1,13 @@
 # Changelog
 
+## 5.1.0 — 2026-12-16
+
+### Added
+
+- `Choose` reads `variantKey` from each `/v1/choose` row (string only, else null) and exposes it as
+  `Choice::$variantKey`; the exposure item sends `variantKey` with `variantId` when present. A row without it
+  sends the same item as before. `Choice::jsonSerialize()` now includes `variantKey`.
+
 ## 5.0.0 — 2026-12-06
 
 ### Changed — breaking
